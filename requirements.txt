@@ -1,0 +1,9 @@
+faster-whisper
+ultralytics
+pillow
+torch
+transformers
+sentencepiece
+requests
+pyyaml
+pytest
