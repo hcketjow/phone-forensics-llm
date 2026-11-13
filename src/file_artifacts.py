@@ -1,16 +1,29 @@
-"""
-Decoders for artifacts that are not plain SQLite columns: Google Maps protobuf caches (files/*.cs,
-gmm_storage place pages and route requests), Samsung IMS logs (network registration, boots) and GPS
-stored in photos / videos. They take bytes, text or a path and return plain rows; the Merger in
-collect_extracted_data.py inserts them into `locations` / `device_state`. Nothing here writes to the
-extraction.
-"""
 import os
 import re
 import struct
 from datetime import datetime, timezone
 
 TOKEN = re.compile(r"[A-Za-z0-9+/=_\-]{24,}")
+MAPS_PACKAGE = "com.google.android.apps.maps"
+MAPS_CS_HEADER = 8
+FEATURE_ID = re.compile(rb"0x[0-9a-f]{1,16}:0x[0-9a-f]{1,16}")
+RAW_LATLNG = re.compile(rb"(?s)\x19(.{8})[\x11\x21](.{8})|[\x11\x21](.{8})\x19(.{8})")
+LATLNG_WINDOW = 48
+JAVA_STREAM = b"\xac\xed\x00\x05"
+MY_LOCATION = b"ENTITY_TYPE_MY_LOCATION"
+ROUTE_HEADER_BYTES = 4096
+JAVA_STRING = re.compile(rb"t\x00(.)", re.S)
+TRAVEL_MODES = {"DRIVE", "TRANSIT", "WALK", "BICYCLE", "TWO_WHEELER", "TAXI", "FLY", "MIXED"}
+ROUTE_TIME_MS = (1.48e12, 2.1e12)
+IMS_LINE = re.compile(r"^(\d{2})-(\d{2}) (\d{2}:\d{2}:\d{2}) 0x([0-9A-F]{8}):(.*)$")
+IMS_KEEP = (("REG OK", "network registered"), ("DEREG", "network deregistered"),
+            ("REG FAIL", "registration failed"), ("PDN FAIL", "data connection (PDN) lost"),
+            ("IncomingCall", "incoming call"), ("Reason:", "call ended"),
+            ("ABSENT", "SIM absent"), ("NOTI SIM", "SIM event"), ("INIT SW", "IMS stack start"))
+RAT = {"13": "LTE", "20": "5G NR", "3": "3G", "1": "2G", "18": "Wi-Fi calling"}
+SERVICE_START = re.compile(r"^(\d{2})/(\d{2})/(\d{4}) (\d{2}:\d{2}:\d{2})\.\d+\s+> Created")
+ISO6709 = re.compile(rb"\xa9xyz.{4}([+-]\d{1,2}(?:\.\d+)?)([+-]\d{1,3}(?:\.\d+)?)", re.S)
+VIDEO_GPS_MAX_BYTES = 512 * 1024 * 1024
 
 
 def to_utc(value):
@@ -23,20 +36,6 @@ def to_utc(value):
         if low <= v < high:
             return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     return None
-
-
-# ---------- Google Maps protobuf caches ----------
-# Google Maps keeps places in protobuf, not in lat/lon columns, so merge_locations cannot see them:
-#  - files/*.cs (search history, passive-assist location cache): an 8-byte header, then protobuf;
-#  - gmm_storage.db / gmm_storage_table: place-page cache, protobuf split across Java serialization blocks.
-# In every Maps message seen, a point is two doubles: field 3 = latitude, field 2 or 4 = longitude.
-# A place is identified by a feature id "0x<hex>:0x<hex>" and carries its name / address as strings.
-MAPS_PACKAGE = "com.google.android.apps.maps"
-MAPS_CS_HEADER = 8
-FEATURE_ID = re.compile(rb"0x[0-9a-f]{1,16}:0x[0-9a-f]{1,16}")
-# field 3 double next to field 2 / field 4 double, in either order (tag bytes 0x19, 0x11, 0x21)
-RAW_LATLNG = re.compile(rb"(?s)\x19(.{8})[\x11\x21](.{8})|[\x11\x21](.{8})\x19(.{8})")
-LATLNG_WINDOW = 48       # bytes around a feature id searched for its coordinates
 
 
 def pb_varint(data, i):
@@ -53,8 +52,6 @@ def pb_varint(data, i):
 
 
 def pb_message(data, base=0, depth=0):
-    """Schema-less protobuf parse: [(field, kind, value, offset)], kind in v/d/f/s/m/b, nested messages
-    parsed as 'm'. Raises ValueError if the bytes are not a well-formed message."""
     fields, i = [], 0
     while i < len(data):
         offset = base + i
@@ -70,7 +67,8 @@ def pb_message(data, base=0, depth=0):
             if i + size > len(data):
                 raise ValueError("truncated")
             raw = data[i:i + size]
-            fields.append((number, "d" if wire == 1 else "f", struct.unpack("<d", raw)[0] if wire == 1 else raw, offset))
+            value = struct.unpack("<d", raw)[0] if wire == 1 else raw
+            fields.append((number, "d" if wire == 1 else "f", value, offset))
             i += size
         elif wire == 2:
             size, i = pb_varint(data, i)
@@ -85,7 +83,6 @@ def pb_message(data, base=0, depth=0):
 
 
 def pb_length_delimited(number, chunk, start, depth, offset):
-    """A length-delimited field is a nested message, a text string or raw bytes - try in that order."""
     if chunk and depth < 40:
         try:
             return number, "m", pb_message(chunk, start, depth + 1), offset
@@ -109,14 +106,12 @@ def valid_point(lat, lon):
 
 
 def pb_latlng(fields):
-    """(lat, lon) if the message is a point: double field 3 plus double field 2 or 4."""
     doubles = {n: v for n, k, v, _ in fields if k == "d"}
     lat, lon = doubles.get(3), doubles.get(4, doubles.get(2))
     return (lat, lon) if lat is not None and lon is not None and valid_point(lat, lon) else None
 
 
 def place_text(strings):
-    """Name / address strings of a place joined, without the ones already contained in another."""
     texts = [s for s in dict.fromkeys(strings) if not FEATURE_ID.fullmatch(s.encode())
              and 2 < len(s) <= 150 and re.search(r"[^\W\d_]", s) and not TOKEN.fullmatch(s)
              and "://" not in s and "/" not in s.split(" ")[0]]
@@ -125,9 +120,6 @@ def place_text(strings):
 
 
 def maps_cache_points(data):
-    """Points from a Maps .cs cache: [(lat, lon, place, raw_time, offset)].
-    Time comes from the nearest enclosing message holding an epoch-like number; name and address
-    from the strings beside the point. Viewports (a message holding two corner points) are skipped."""
     try:
         root = pb_message(data[MAPS_CS_HEADER:], MAPS_CS_HEADER)
     except (ValueError, IndexError):
@@ -152,8 +144,6 @@ def maps_cache_points(data):
 
 
 def texts_after(data, position, limit=3):
-    """Text fields directly following `position`, up to the first field that is not text
-    (a place page stores name, street, postcode, district right after the feature id)."""
     found, i = [], position
     while len(found) < limit:
         try:
@@ -172,8 +162,6 @@ def texts_after(data, position, limit=3):
 
 
 def text_before(data, position, gap=4, span=120):
-    """The text field ending at most `gap` bytes before `position` (a transit stop stores its
-    name, then its point, then its feature id)."""
     for end in range(position, max(0, position - gap) - 1, -1):
         for start in range(end - 2, max(0, end - span) - 1, -1):
             if data[start] & 7 == 2 and data[start] >> 3 and data[start + 1] == end - start - 2:
@@ -184,13 +172,11 @@ def text_before(data, position, gap=4, span=120):
 
 
 def maps_storage_points(data):
-    """Places from a gmm_storage blob: [(feature_id, lat, lon, place, offset)]. Each feature id stored
-    as a protobuf string (its length byte right before it) is paired with the point closest to it."""
     places = []
     for match in FEATURE_ID.finditer(data):
         start, end = match.span()
         if start == 0 or data[start - 1] != end - start:
-            continue      # inside a URL or other text, not a protobuf field
+            continue
         best = None
         for m in RAW_LATLNG.finditer(data, max(0, start - LATLNG_WINDOW), min(len(data), end + LATLNG_WINDOW)):
             lat_raw, lon_raw = (m.group(1), m.group(2)) if m.group(1) is not None else (m.group(4), m.group(3))
@@ -207,26 +193,7 @@ def maps_storage_points(data):
     return places
 
 
-# ---------- Google Maps route requests (gmm_storage, Java-serialized) ----------
-# A directions request is stored as a Java-serialized object (stream magic AC ED 00 05). It starts with
-# two big-endian longs = request time in ms, then the travel mode enum (TRANSIT, WALK, DRIVE...), then
-# the waypoints. Each waypoint is a big-endian double pair (lat, lon) followed by a Java string with its
-# name. A waypoint preceded by ENTITY_TYPE_MY_LOCATION is the phone's own position when the route was
-# asked for ("Your location") - real device position, not just a place looked at.
-JAVA_STREAM = b"\xac\xed\x00\x05"
-MY_LOCATION = b"ENTITY_TYPE_MY_LOCATION"
-ROUTE_HEADER_BYTES = 4096      # waypoints live in the object header, the protobuf route follows
-JAVA_STRING = re.compile(rb"t\x00(.)", re.S)
-
-
-TRAVEL_MODES = {"DRIVE", "TRANSIT", "WALK", "BICYCLE", "TWO_WHEELER", "TAXI", "FLY", "MIXED"}
-# request times outside 2017-2036 are other longs that happen to sit in that place (other classes)
-ROUTE_TIME_MS = (1.48e12, 2.1e12)
-
-
 def java_strings(data, start, end):
-    """Readable Java TC_STRINGs (t, u16 length, utf-8) starting within [start, end) - names, addresses;
-    class names, enum constants (ENTITY_TYPE_...) and opaque tokens are left out."""
     found = []
     for m in JAVA_STRING.finditer(data, max(0, start), min(len(data), end)):
         size = m.group(1)[0]
@@ -238,10 +205,6 @@ def java_strings(data, start, end):
 
 
 def maps_route_points(data):
-    """Route request from a gmm_storage blob: [(role, lat, lon, place, raw_time, mode, offset)], role is
-    'device position' (ENTITY_TYPE_MY_LOCATION), 'origin', 'waypoint' or 'destination'. raw_time is the
-    request time in ms when the object stores one (directions results do; saved navigation state does
-    not -> None). [] if the blob is not a route request."""
     if not data.startswith(JAVA_STREAM) or b"ENTITY_TYPE_" not in data[:ROUTE_HEADER_BYTES]:
         return []
     head = data[:ROUTE_HEADER_BYTES]
@@ -264,7 +227,6 @@ def maps_route_points(data):
             labels = java_strings(head, i - 160, i)
             label = labels[-1] if labels else None
             is_me = MY_LOCATION in head[max(0, i - 80):i]
-            # full "name, address" label stands before the point, the short name right after it
             place = (name if is_me or not label else label if name in label else f"{label}; {name}")
             waypoints.append([lat, lon, place, is_me, i])
             i += 16
@@ -280,23 +242,8 @@ def maps_route_points(data):
     return rows
 
 
-# ---------- Samsung IMS (VoLTE) logs: when the phone was on the network ----------
-# data/log/imscr/imscr.log*: "MM-DD HH:MM:SS 0xCODE:text", device local time, no year.
-# It shows network registration (operator, radio type), calls, SMS over IMS and SIM events - i.e. when
-# the phone was switched on and reachable. No cell id is logged there.
-IMS_LINE = re.compile(r"^(\d{2})-(\d{2}) (\d{2}:\d{2}:\d{2}) 0x([0-9A-F]{8}):(.*)$")
-IMS_KEEP = (("REG OK", "network registered"), ("DEREG", "network deregistered"),
-            ("REG FAIL", "registration failed"), ("PDN FAIL", "data connection (PDN) lost"),
-            ("IncomingCall", "incoming call"), ("Reason:", "call ended"),
-            ("ABSENT", "SIM absent"), ("NOTI SIM", "SIM event"), ("INIT SW", "IMS stack start"))
-RAT = {"13": "LTE", "20": "5G NR", "3": "3G", "1": "2G", "18": "Wi-Fi calling"}
-
-
 def ims_log_events(text, last_year, last_month):
-    """[(local 'YYYY-MM-DD HH:MM:SS', event, details, line_no)] from an imscr log. The year is not in
-    the log: lines after `last_month` belong to the previous year. Repeated identical 'network
-    registered' refreshes are collapsed to the first and the last of each run."""
-    events, run = [], None   # run = (time, kind, details, line, repeats) of the current REG OK series
+    events, run = [], None
 
     def close_run():
         if run and run[4] > 0:
@@ -309,11 +256,11 @@ def ims_log_events(text, last_year, last_month):
         month, day, clock, code, body = m.groups()
         year = last_year - 1 if int(month) > last_month else last_year
         when = f"{year}-{month}-{day} {clock}"
-        if code.startswith("5"):        # 0x5xxxxxxx: SMS over IMS; 0x50000001 = phone sends (MO)
+        if code.startswith("5"):
             kind = "SMS sent (IMS)" if code == "50000001" else "SMS received (IMS)" if code in (
                 "50000002", "50000003") else None
             if kind is None:
-                continue                # delivery reports / acks of the SMS above
+                continue
         else:
             kind = next((label for key, label in IMS_KEEP if key in body), None)
         if not kind:
@@ -333,18 +280,13 @@ def ims_log_events(text, last_year, last_month):
             close_run()
             run = None
             if events and events[-1][0] == when and events[-1][1] == kind:
-                continue    # one SMS / SIM event is logged as several lines in the same second
+                continue
         events.append((when, kind, details, number))
     close_run()
     return events
 
 
-SERVICE_START = re.compile(r"^(\d{2})/(\d{2})/(\d{4}) (\d{2}:\d{2}:\d{2})\.\d+\s+> Created")
-
-
 def service_start_times(text):
-    """datetimes (local, naive) of each '> Created' line in a Samsung imsservice module log - the
-    module is created once per boot, so these mark phone start-ups."""
     out = []
     for line in text.splitlines():
         m = SERVICE_START.match(line.strip())
@@ -355,8 +297,6 @@ def service_start_times(text):
 
 
 def cluster_times(times, gap_s=120):
-    """First time of each group of times lying within gap_s of each other (several modules log the
-    same boot a second or two apart)."""
     starts = []
     for t in sorted(set(times)):
         if not starts or (t - starts[-1][1]).total_seconds() > gap_s:
@@ -366,14 +306,7 @@ def cluster_times(times, gap_s=120):
     return [s for s, _ in starts]
 
 
-# ---------- GPS stored in camera videos ----------
-ISO6709 = re.compile(rb"\xa9xyz.{4}([+-]\d{1,2}(?:\.\d+)?)([+-]\d{1,3}(?:\.\d+)?)", re.S)
-VIDEO_GPS_MAX_BYTES = 512 * 1024 * 1024
-
-
 def video_gps(path):
-    """(lat, lon) from the MP4/3GP '\xa9xyz' atom (ISO 6709, written by Android cameras when location
-    tagging is on), or (None, None)."""
     try:
         import mmap
         with open(path, "rb") as f:
@@ -390,14 +323,13 @@ def video_gps(path):
 
 
 def image_gps(path):
-    """(lat, lon, taken) from EXIF using Pillow - fallback when exiftool is not installed."""
     try:
         from PIL import Image
         with Image.open(path) as image:
             exif = image.getexif()
             gps = exif.get_ifd(0x8825)
             taken = exif.get_ifd(0x8769).get(36867) or exif.get(306)
-    except Exception:       # Pillow raises many types on odd files; GPS is optional here
+    except Exception:
         return None, None, None
     taken = str(taken).replace(":", "-", 2) if taken else None
 

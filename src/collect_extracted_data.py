@@ -1,17 +1,3 @@
-"""
-Collects everything from an Android file-system extraction into one SQLite database, plus copies of
-the user's photos and voice messages:
-
-    python collect_extracted_data.py /path/to/extraction            # results in data/results/
-    python collect_extracted_data.py /path/to/extraction --results /other/dir
-
-Output: <results>/<extraction name>_<date_time>/
-    data.db   - raw copies of every app table + common tables (messages, calls, locations, device_state...)
-                and views (os_czasu, kontekst_lokalizacji, ostatnie_slady, ...)
-    Photos/   - user photos (camera, screenshots, downloads, messengers, gallery trash), one folder per source
-    Voices/   - voice messages and recordings, one folder per source
-The extraction is only read, never modified.
-"""
 import argparse
 import configparser
 import hashlib
@@ -31,7 +17,7 @@ from file_artifacts import (MAPS_PACKAGE, TOKEN, cluster_times, image_gps, ims_l
                             maps_route_points, maps_storage_points, service_start_times, video_gps)
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXTRACTION_DIR = os.path.join(PROJECT_DIR, "data", "EXTRACTION_FFS_01", "extracted")   # default only
+EXTRACTION_DIR = os.path.join(PROJECT_DIR, "data", "EXTRACTION_FFS_01", "extracted")
 RESULTS_DIR = os.path.join(PROJECT_DIR, "data", "results")
 APP_DIRS = ["data/data/", "data/user/0/", "data/user_de/0/", "Android/data/", "Android/media/"]
 CATEGORIES = {
@@ -54,13 +40,10 @@ LONGITUDE = ("longitude", "lon", "lng", "longitude_e6", "lng_e6", "lon_e6", "lon
 MESSAGE_TABLES = {"message", "messages", "msg", "chat_messages", "message_table", "sms"}
 CONVERSATION_TABLES = {"chat", "chats", "conversation", "conversations", "threads", "thread", "dialogs", "participants"}
 
-# gallery trash (/.Trash/) is NOT junk: it holds photos the user deleted
 MEDIA_JUNK = ("/faceeff/", "/thumbnails/", "/.thumbnails/", "/downloadable/", "/wallpaper",
               "/cache/", "/code_cache/", "/stickers", "/emoji", "/app_webview/",
               "/splashscreen", "/avatar")
 VOICE_EXTENSIONS = (".opus", ".m4a", ".aac", ".amr", ".ogg", ".mp3", ".wav", ".3gp")
-# What counts as the user's own content (exported to Photos/ and Voices/): files on the user storage,
-# outside other apps' Android/data (messengers excepted) - not preloaded sounds or app / system graphics.
 USER_STORAGE = ("/media/0/", "/emulated/0/", "/sdcard/")
 NOT_USER = ("/Android/data/", "/Android/obb/", "/Music/Samsung/", "/hidden/")
 
@@ -126,8 +109,6 @@ class Collector:
         self.db = connect(output_path)
         self.db.execute("ATTACH DATABASE ? AS raw", (raw_path,))
         self.db.execute("CREATE TABLE files (path TEXT, size INTEGER, mime_type TEXT, app TEXT, category TEXT)")
-        # recovered_rows: rows present in the main db file but no longer in the WAL-applied state
-        # (deleted / pruned after the last checkpoint) - added to the same copy table
         self.db.execute("CREATE TABLE sources (copy_table TEXT, db_file TEXT, app TEXT, original_table TEXT, "
                         "records INTEGER, error TEXT, recovered_rows INTEGER)")
         self.has_pre = False
@@ -177,8 +158,6 @@ class Collector:
             has_wal = os.path.exists(path + "-wal")
             if has_wal:
                 shutil.copy(path + "-wal", copy + "-wal")
-                # second copy of the main file alone = state before the WAL; Android often prunes old
-                # rows (battery, permission and usage history...) in the WAL, the main file still has them
                 shutil.copyfile(path, os.path.join(tmp, "pre.db"))
             try:
                 self.db.execute("ATTACH DATABASE ? AS src", (copy,))
@@ -208,7 +187,6 @@ class Collector:
                 self.has_pre = False
 
     def pre_wal_records(self, table):
-        """Rows of `table` in the main file alone (before WAL), 0 if not available."""
         if not self.has_pre:
             return 0
         try:
@@ -238,7 +216,7 @@ class Collector:
                 try:
                     recovered = self.db.execute(f'INSERT INTO raw."{new}" SELECT * FROM pre."{table}" '
                                                 f'EXCEPT SELECT * FROM raw."{new}"').rowcount
-                except sqlite3.Error as error:      # schema changed in the WAL - keep the current state only
+                except sqlite3.Error as error:
                     print(f"  pre-WAL rows of {table} not merged: {error}")
             if recovered:
                 print(f"  {table}: {recovered} rows recovered from the main file (gone after WAL)")
@@ -301,7 +279,8 @@ def number_key(text):
 
 
 def find_column(columns, patterns):
-    return next((c for c in columns if c.lower() in patterns or c.lower().endswith(tuple("_" + p for p in patterns))), None)
+    suffixes = tuple("_" + p for p in patterns)
+    return next((c for c in columns if c.lower() in patterns or c.lower().endswith(suffixes)), None)
 
 
 def media_app(path, app):
@@ -330,7 +309,7 @@ def exif_gps(path):
             ["exiftool", "-n", "-s3", "-GPSLatitude", "-GPSLongitude", "-DateTimeOriginal", path],
             capture_output=True, text=True, timeout=20).stdout.splitlines()
     except FileNotFoundError:
-        return image_gps(path)          # exiftool not installed - read EXIF with Pillow
+        return image_gps(path)
     except subprocess.SubprocessError:
         return None, None, None
     out += [""] * (3 - len(out))
@@ -344,7 +323,6 @@ def exif_gps(path):
 
 
 def audio_duration(path):
-    """Seconds, read with PyAV (already a dependency) - no external ffprobe needed."""
     try:
         with av.open(path) as container:
             return round(container.duration / av.time_base) if container.duration else None
@@ -353,17 +331,12 @@ def audio_duration(path):
 
 
 def is_user_media(path):
-    """True for the user's own photos / recordings: on the user storage, outside NOT_USER - except a
-    messenger's own Android/data folder (Telegram keeps received media there). App-private dirs
-    (data/data/...) hold UI graphics, not user media."""
     if not any(part in path for part in USER_STORAGE):
         return False
     return not any(part in path for part in NOT_USER) or app_from_path(path) in MESSENGERS
 
 
 def export_copy(path, folder, used):
-    """Copy `path` into `folder` (created on demand) under a free name; keeps the modification time.
-    `used` = names already taken in this folder. Returns the new path."""
     os.makedirs(folder, exist_ok=True)
     stem, ext = os.path.splitext(os.path.basename(path))
     name, n = stem + ext, 2
@@ -379,7 +352,7 @@ def export_copy(path, folder, used):
 
 class Merger:
     def __init__(self, path, raw_path=None, export_dir=None):
-        self.export_dir = export_dir      # where Photos/ and Voices/ are created (None = no copies)
+        self.export_dir = export_dir
         self.db, self.S = connect(path), "main"
         if raw_path:
             self.db.execute("ATTACH DATABASE ? AS raw", (raw_path,))
@@ -617,7 +590,8 @@ class Merger:
         print(f"  {table + ' – no file in extraction':45} {missing}")
 
     def merge_locations(self):
-        for (copy, app) in self.db.execute("SELECT copy_table, app FROM sources WHERE copy_table IS NOT NULL").fetchall():
+        for (copy, app) in self.db.execute(
+                "SELECT copy_table, app FROM sources WHERE copy_table IS NOT NULL").fetchall():
             columns = self.columns(copy)
             lat, lon = find_column(columns, LATITUDE), find_column(columns, LONGITUDE)
             if not lat or not lon:
@@ -640,20 +614,11 @@ class Merger:
                 print(f"  {copy[:45]:45} {len(rows)} records (time from column: {time_col or 'none'})")
 
     def merge_maps_locations(self):
-        """All Google Maps location data kept in protobuf (file_artifacts decoders), from every Maps
-        cache - not only gmm_storage.db:
-          1. files/*.cs caches (search history, passive assist): points WITH a timestamp.
-          2. every Maps place cache (gmm_storage and any other Maps db blob, plus the binary cache
-             files under files/): places anchored on a Google feature id, WITHOUT a per-place time.
-        The feature-id anchor and the .cs message structure keep this to real Maps places, so the
-        random coordinate-shaped doubles that fill binaries and model files are not picked up.
-        Place-cache points are 'shown or opened in Maps', not proof of a visit - labelled as such."""
         insert = ("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, raw_time, "
                   "artifact, place, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
         MAX_CACHE_BYTES = 64 * 1024 * 1024
-        timed_keys = set()   # (lat, lon) already captured WITH a time from a .cs cache
+        timed_keys = set()
 
-        # 1) .cs caches: search history + passive assist, each point with its timestamp
         for path, app in self.db.execute(
                 "SELECT path, app FROM files WHERE app = ? AND path LIKE '%/files/%.cs'",
                 (MAPS_PACKAGE,)).fetchall():
@@ -681,22 +646,19 @@ class Merger:
             if rows:
                 print(f"  {name[:45]:45} {len(rows)} records")
 
-        # 2) every Maps place cache: db blobs AND binary files/ caches, feature-id anchored, deduped
-        places = {}   # feature_id -> (lat, lon, place, artifact) ; across all Maps blobs/files
+        places = {}
 
         def take(data, artifact_prefix):
             for feature_id, lat, lon, place, offset in maps_storage_points(data):
                 if (round(lat, 5), round(lon, 5)) in timed_keys:
-                    continue   # already have this place with a time from a .cs cache
+                    continue
                 cur = places.get(feature_id)
                 if cur is None or (cur[2] is None and place):
                     places[feature_id] = (lat, lon, place, f"{artifact_prefix}@{offset}")
 
-        # 2a) blob columns of every copied Google Maps table (covers gmm_storage and any other)
-        for copy, db_file, app in self.db.execute(
-                "SELECT copy_table, db_file, app FROM sources WHERE copy_table IS NOT NULL AND app = ?",
+        for (copy,) in self.db.execute(
+                "SELECT copy_table FROM sources WHERE copy_table IS NOT NULL AND app = ?",
                 (MAPS_PACKAGE,)).fetchall():
-            columns = self.columns(copy)
             had = len(places)
             for rid, *values in self.db.execute(f'SELECT {self.record_id(copy)}, * FROM {self.S}."{copy}"'):
                 for val in values:
@@ -705,9 +667,8 @@ class Merger:
             if len(places) > had:
                 self.mark_used(copy, "locations")
 
-        # 2b) Maps binary cache files that are not .cs (tile/place caches hold feature-id places too)
-        for path, size in self.db.execute(
-                "SELECT path, size FROM files WHERE app = ? AND path LIKE '%/files/%' "
+        for (path,) in self.db.execute(
+                "SELECT path FROM files WHERE app = ? AND path LIKE '%/files/%' "
                 "AND path NOT LIKE '%.cs' AND size BETWEEN 32 AND ?",
                 (MAPS_PACKAGE, MAX_CACHE_BYTES)).fetchall():
             try:
@@ -724,8 +685,6 @@ class Merger:
             print(f"  {'Maps place caches (all)':45} {len(places)} records (unique places)")
 
     def device_timezone(self):
-        """The phone's own time zone (persist.sys.timezone) - needed for logs and EXIF that store local
-        time without an offset. Falls back to UTC, with a warning."""
         if getattr(self, "_tz", None):
             return self._tz
         self._tz = timezone.utc
@@ -743,7 +702,6 @@ class Merger:
         return self._tz
 
     def local_to_utc(self, local):
-        """Naive local datetime or 'YYYY-MM-DD HH:MM:SS' (phone time) -> UTC string."""
         if isinstance(local, str):
             try:
                 local = datetime.strptime(local[:19], "%Y-%m-%d %H:%M:%S")
@@ -752,13 +710,9 @@ class Merger:
         return local.replace(tzinfo=self.device_timezone()).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
     def merge_maps_routes(self):
-        """Directions requests kept in gmm_storage as Java-serialized objects (file_artifacts.
-        maps_route_points). The waypoint marked ENTITY_TYPE_MY_LOCATION is the phone's own position
-        when the route was asked for - the only real device positions Maps keeps. Directions results
-        carry the request time; saved navigation state does not (stored with time NULL)."""
         rows, seen = [], set()
-        for copy, db_file, app in self.db.execute(
-                "SELECT copy_table, db_file, app FROM sources WHERE copy_table IS NOT NULL AND app = ?",
+        for copy, app in self.db.execute(
+                "SELECT copy_table, app FROM sources WHERE copy_table IS NOT NULL AND app = ?",
                 (MAPS_PACKAGE,)).fetchall():
             found = 0
             for rid, *values in self.db.execute(f'SELECT {self.record_id(copy)}, * FROM {self.S}."{copy}"'):
@@ -790,14 +744,11 @@ class Merger:
               f"{sum(1 for r in rows if 'device position' in r[8] and r[0])} with time)")
 
     def merge_media_gps(self):
-        """Every GPS stored with media goes to `locations`, so the timeline sees it: EXIF of photos
-        (local time -> UTC), the ISO 6709 atom of camera videos, and MediaStore latitude/longitude."""
         insert = ("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, raw_time, "
                   "artifact, place, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
         photos = self.db.execute("SELECT taken_utc, file_time_utc, app, name, latitude, longitude, artifact "
                                  "FROM photos WHERE has_gps = 1").fetchall()
         for taken, file_time, app, name, lat, lon, artifact in photos:
-            # EXIF DateTimeOriginal has no zone: it is the phone's local time
             self.db.execute(insert, (self.local_to_utc(taken) if taken else file_time, lat, lon, app,
                                      "EXIF DateTimeOriginal" if taken else "file modified", taken or file_time,
                                      artifact, name, "Photo EXIF GPS"))
@@ -812,7 +763,7 @@ class Merger:
                                      "file modified", None, "file:" + path, os.path.basename(path),
                                      "Video GPS (MP4 ©xyz atom)"))
             videos += 1
-        media = self.db.execute(f"""INSERT INTO locations (time_utc, latitude, longitude, app, time_column,
+        media = self.db.execute("""INSERT INTO locations (time_utc, latitude, longitude, app, time_column,
                                     raw_time, artifact, place, source)
                                     SELECT COALESCE(taken_utc, added_utc), latitude, longitude, owner,
                                            CASE WHEN taken_utc IS NOT NULL THEN 'datetaken' ELSE 'date_added' END,
@@ -823,16 +774,8 @@ class Merger:
         print(f"  {'MediaStore entries with GPS':45} {media}")
 
     def merge_device_state(self):
-        """When the phone was on and reachable, from logs (device local time -> UTC):
-        - Samsung IMS log (log/imscr/imscr.log*): network registration (operator, LTE/5G), loss of data
-          connection, incoming calls, SMS over IMS, SIM events. No cell id is logged there.
-        - imsservice module logs: each '> Created' = the service started = the phone booted.
-        Battery level / charging comes from the 'Battery / charging' adapter, screen on / unlock /
-        shutdown from app_usage."""
         insert = "INSERT INTO device_state VALUES (?, ?, ?, ?, ?)"
         tz = self.device_timezone()
-        # Samsung logs the charging state with every battery-level row; keep only real changes, so
-        # 'charger connected' / 'charger disconnected' are the moments of plugging in / out
         previous, repeats = None, []
         for rowid, event in self.db.execute(
                 "SELECT rowid, event FROM device_state WHERE event IN ('charger connected', 'charger disconnected') "
@@ -868,11 +811,8 @@ class Merger:
         print(f"  {'phone start-ups (imsservice logs)':45} {len(boots)}")
 
     def merge_photos_and_voices(self):
-        """Inventory of images (`photos`) and of the user's voice messages / recordings (`voices`).
-        The user's own ones are copied to <results>/Photos/<source>/ and Voices/<source>/;
-        exported_path says where (NULL = app / system image, not exported)."""
         counts = {"photos": 0, "voices": 0, "exported photos": 0, "exported voices": 0}
-        used = {}       # export folder -> file names already taken
+        used = {}
         for path, size, app, category in self.db.execute(
                 "SELECT path, size, app, category FROM files WHERE category IN ('images', 'audio')").fetchall():
             name = os.path.basename(path)
@@ -881,7 +821,7 @@ class Merger:
                 continue
             user = is_user_media(path)
             if is_voice and not user:
-                continue        # ringtones, notification and UI sounds of the system
+                continue
             source_app = ("Gallery trash (deleted by user)" if "/.trash/" in path.lower()
                           else APP_NAMES.get(app) or media_app(path, app))
             exported = None
@@ -933,7 +873,6 @@ class Merger:
 
 
 def extraction_name(path):
-    """Readable case name from the extraction path: skips generic folder names like 'extracted'."""
     parts = [p for p in os.path.abspath(path).split(os.sep) if p]
     while len(parts) > 1 and parts[-1].lower() in ("extracted", "extraction", "dump", "data", "fs", "filesystem"):
         parts.pop()

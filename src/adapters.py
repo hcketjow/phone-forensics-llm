@@ -29,10 +29,7 @@ TABLES = {
     "cookies": "browser, host, name, created_utc, last_access_utc, artifact",
     "calendar_events": "start_utc, end_utc, title, location, description, calendar, account, artifact",
     "routines": "time_utc, name, state, artifact",
-    # place / source are filled for points decoded from app caches (e.g. Google Maps protobuf):
-    # place = name and address stored with the point, source = what kind of evidence the point is.
     "locations": "time_utc, latitude REAL, longitude REAL, app, time_column, raw_time, artifact, place, source",
-    # when the phone was on, charging, on the network, booted - the frame for "where was it then"
     "device_state": "time_utc, event, details, source, artifact",
     "bluetooth_devices": "mac_address, name, paired_utc, device_class, device_type, all_fields, source_file",
     "installed_apps": "package, uid INTEGER, name, source_file",
@@ -40,9 +37,6 @@ TABLES = {
     "permission_access": "time_utc, package, app_name, permission, background, source, artifact",
     "media": "added_utc, modified_utc, taken_utc, device_path, name, mime_type, size INTEGER, latitude REAL, "
              "longitude REAL, owner, trashed, path_in_extraction, source, artifact",
-    # images and the user's voice recordings, inventoried from `files` (where each lies, what it is).
-    # exported_path = copy in <results>/Photos|Voices (NULL: app/system image, not exported).
-    # artifact = 'file:' || the path, the same kind of reference as the other tables.
     "photos": "file_time_utc, taken_utc, app, name, path, size INTEGER, "
               "latitude REAL, longitude REAL, has_gps INTEGER, exported_path, artifact",
     "voices": "file_time_utc, app, name, path, size INTEGER, duration_s INTEGER, exported_path, artifact",
@@ -91,7 +85,8 @@ ADAPTERS = [
                pt.text, CASE pt.ct WHEN 'text/plain' THEN 'text' ELSE pt.ct END, pt._data, '{part}:' || pt.{part_id}
         FROM {pdu} p JOIN {part} pt ON pt.mid = p._id WHERE pt.ct != 'application/smil'"""),
     Adapter("WhatsApp", MESSAGE, ["msgstore.db"],
-            {"m": "message", "c": OptionalTable("chat", "_id, jid_row_id"), "j": OptionalTable("jid", "_id, raw_string")}, """
+            {"m": "message", "c": OptionalTable("chat", "_id, jid_row_id"),
+             "j": OptionalTable("jid", "_id, raw_string")}, """
         SELECT utc(m.timestamp), '{app}', CASE m.from_me WHEN 1 THEN 'sent' ELSE 'received' END,
                j.raw_string, m.text_data, 'text', NULL, '{m}:' || m.{m_id}
         FROM {m} m LEFT JOIN {c} c ON c._id = m.chat_row_id LEFT JOIN {j} j ON j._id = c.jid_row_id"""),
@@ -103,8 +98,8 @@ ADAPTERS = [
         WHERE messages.artifact = '{m}:' || r.message_row_id"""),
     Adapter("WhatsApp – edited", None, ["msgstore.db"], {"m": "message", "e": "message_edit_info"}, """
         UPDATE messages SET notes = 'edited' FROM {e} e WHERE messages.artifact = '{m}:' || e.message_row_id"""),
-    Adapter("Calls", "calls (time_utc, source, direction, number, duration_s, artifact)", ["calllog.db", "contacts2.db"],
-            {"c": "calls"}, """
+    Adapter("Calls", "calls (time_utc, source, direction, number, duration_s, artifact)",
+            ["calllog.db", "contacts2.db"], {"c": "calls"}, """
         SELECT utc(date), 'Phone', CASE type WHEN 1 THEN 'incoming' WHEN 2 THEN 'outgoing'
                WHEN 3 THEN 'missed' WHEN 5 THEN 'rejected' WHEN 6 THEN 'blocked' ELSE 'other' END,
                number, duration, '{c}:' || {c_id} FROM {c}"""),
@@ -115,13 +110,16 @@ ADAPTERS = [
         FROM {d} d JOIN {mt} mt ON mt._id = d.mimetype_id LEFT JOIN {rc} rc ON rc._id = d.raw_contact_id
         WHERE mt.mimetype IN ('vnd.android.cursor.item/phone_v2', 'vnd.android.cursor.item/email_v2')"""),
     Adapter("WhatsApp contacts", "contacts", ["wa.db"], {"w": "wa_contacts"}, """
-        SELECT COALESCE(display_name, wa_name), jid, 'whatsapp', '{app}', '{w}:' || {w_id} FROM {w} WHERE jid IS NOT NULL"""),
+        SELECT COALESCE(display_name, wa_name), jid, 'whatsapp', '{app}', '{w}:' || {w_id}
+        FROM {w} WHERE jid IS NOT NULL"""),
     Adapter("Accounts", "accounts", ["accounts_ce.db", "accounts_de.db", "accounts.db"], {"a": "accounts"}, """
         SELECT name, type, '{db}', '{a}:' || {a_id} FROM {a}"""),
     Adapter("History", "browser_history", ["History"], {"v": "visits", "u": "urls"}, """
-        SELECT utc(v.visit_time), '{app}', u.url, u.title, '{v}:' || v.{v_id} FROM {v} v JOIN {u} u ON u.id = v.url"""),
+        SELECT utc(v.visit_time), '{app}', u.url, u.title, '{v}:' || v.{v_id}
+        FROM {v} v JOIN {u} u ON u.id = v.url"""),
     Adapter("History", "browser_history", ["places.sqlite"], {"v": "moz_historyvisits", "p": "moz_places"}, """
-        SELECT utc(v.visit_date), '{app}', p.url, p.title, '{v}:' || v.{v_id} FROM {v} v JOIN {p} p ON p.id = v.place_id"""),
+        SELECT utc(v.visit_date), '{app}', p.url, p.title, '{v}:' || v.{v_id}
+        FROM {v} v JOIN {p} p ON p.id = v.place_id"""),
     Adapter("Searches", "searches", ["History"], {"k": "keyword_search_terms", "u": "urls"}, """
         SELECT utc(u.last_visit_time), '{app}', k.term, u.url, '{k}:' || k.{k_id}
         FROM {k} k LEFT JOIN {u} u ON u.id = k.url_id"""),
@@ -170,10 +168,10 @@ ADAPTERS = [
     Adapter("App battery usage", USAGE, ["sec_batterystats_history"], {"h": "APP_HISTORY"}, """
         SELECT utc(h.start_time), utc(h.end_time), COALESCE(a.package, 'uid ' || h.uid), 'usage period',
                'fg_time=' || h.fg_time || ', bg_time=' || h.bg_time || ', gps_time=' || h.gps_time ||
-               ', audio_time=' || h.audio_time || ', mobile_packet=' || h.mobile_packet || ', wifi_packet=' || h.wifi_packet,
+               ', audio_time=' || h.audio_time || ', mobile_packet=' || h.mobile_packet ||
+               ', wifi_packet=' || h.wifi_packet,
                'Battery history (Samsung)', '{h}:' || h.{h_id}
         FROM {h} h LEFT JOIN installed_apps a ON a.uid = h.uid"""),
-    # event_type 1 = battery level %, 2 = charger connected (1) / disconnected (0); other codes kept raw
     Adapter("Battery / charging", "device_state (time_utc, event, details, source, artifact)",
             ["sec_batterystats_history"], {"b": "BATTERY_EVENT_HISTORY"}, """
         SELECT utc(update_time),
@@ -189,8 +187,8 @@ ADAPTERS = [
                COALESCE(REPLACE(PERMISSION_GROUP_ID, 'android.permission-group.', ''), 'operation ' || OPERATION_CODE),
                CASE BACKGROUND WHEN 1 THEN 'yes' ELSE 'no' END, 'Privacy dashboard (Samsung)', '{d}:' || {d_id}
         FROM {d}"""),
-    Adapter("Media", "media (added_utc, modified_utc, taken_utc, device_path, name, mime_type, size, latitude, longitude, "
-                     "owner, trashed, source, artifact)",
+    Adapter("Media", "media (added_utc, modified_utc, taken_utc, device_path, name, mime_type, size, "
+                     "latitude, longitude, owner, trashed, source, artifact)",
             ["external.db", "internal.db"], {"f": "files"}, """
         SELECT utc(date_added), utc(date_modified), utc(datetaken), _data, _display_name, mime_type, _size,
                NULLIF(latitude, 0), NULLIF(longitude, 0), owner_package_name,
@@ -215,8 +213,6 @@ VIEWS = {
         SELECT artifact, app, source, 'events' AS stored_in, data FROM events
         UNION ALL SELECT artifact, app, source, 'settings', json_object(key, value) FROM settings
         UNION ALL SELECT artifact, app, source, 'app_data', data FROM app_data""",
-    # One chronological timeline across sources, so events around a location are visible at a glance.
-    # app_usage is limited to meaningful user actions (not screen on/off, standby) to cut noise.
     "os_czasu": """
         SELECT time_utc, 'location' AS kind,
                COALESCE(place, round(latitude, 5) || ', ' || round(longitude, 5)) AS detail,
@@ -244,8 +240,6 @@ VIEWS = {
                direction || CASE WHEN duration_s IS NOT NULL THEN ' (' || duration_s || 's)' ELSE '' END, artifact
         FROM calls WHERE time_utc IS NOT NULL
         ORDER BY time_utc""",
-    # For each timed location, what the phone did within +/- 10 minutes (offset_s = seconds from the
-    # location time; negative = before). This is the correlation that puts a time to each place.
     "kontekst_lokalizacji": """
         SELECT l.time_utc AS lokalizacja_czas, l.place, l.latitude, l.longitude, l.source,
                e.time_utc AS zdarzenie_czas, e.kind, e.detail,
@@ -256,11 +250,10 @@ VIEWS = {
              AND abs(julianday(e.time_utc) - julianday(l.time_utc)) * 86400 <= 600
         WHERE l.time_utc IS NOT NULL
         ORDER BY l.time_utc, e.time_utc""",
-    # The last trace of each kind: last known position vs. the last moments the phone was demonstrably
-    # on, used, reachable. A gap between them = the phone was on but recorded no position.
     "ostatnie_slady": """
         SELECT 'last position (with time)' AS what, MAX(time_utc) AS time_utc,
-               (SELECT COALESCE(place, '') || ' @ ' || round(latitude, 6) || ', ' || round(longitude, 6) || ' – ' || source
+               (SELECT COALESCE(place, '') || ' @ ' || round(latitude, 6) || ', ' || round(longitude, 6)
+                       || ' – ' || source
                 FROM locations WHERE time_utc IS NOT NULL ORDER BY time_utc DESC LIMIT 1) AS detail
         FROM locations
         UNION ALL SELECT 'last device position (Maps "your location")', MAX(time_utc),
