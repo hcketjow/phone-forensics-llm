@@ -14,10 +14,10 @@ import av
 import magic
 from adapters import ADAPTERS, APP_NAMES, FINAL_ADAPTERS, MESSENGERS, TABLES, VIEWS, OptionalTable
 from file_artifacts import (MAPS_PACKAGE, TOKEN, cluster_times, image_gps, ims_log_events, maps_cache_points,
-                            maps_route_points, maps_storage_points, service_start_times, video_gps)
+                            maps_route_points, maps_storage_points, mtk_last_fix, service_start_times, video_gps)
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXTRACTION_DIR = os.path.join(PROJECT_DIR, "data", "EXTRACTION_FFS_01", "extracted")
+EXTRACTION_DIR = os.path.join(PROJECT_DIR, "data", "EXTRACTION_FFS(A16)", "Dump")
 RESULTS_DIR = os.path.join(PROJECT_DIR, "data", "results")
 APP_DIRS = ["data/data/", "data/user/0/", "data/user_de/0/", "Android/data/", "Android/media/"]
 CATEGORIES = {
@@ -379,6 +379,7 @@ class Merger:
                                   ("Google Maps route requests", self.merge_maps_routes),
                                   ("Photos and voices", self.merge_photos_and_voices),
                                   ("GPS in photos, videos and MediaStore", self.merge_media_gps),
+                                  ("GPS HAL last known fix", self.merge_gps_hal_fix),
                                   ("Device state (boots, network)", self.merge_device_state),
                                   ("Bluetooth", self.merge_bluetooth),
                                   ("Final adapters", lambda: self.run_adapters(FINAL_ADAPTERS)),
@@ -772,6 +773,20 @@ class Merger:
         print(f"  {'photos with EXIF GPS':45} {len(photos)}")
         print(f"  {'camera videos with GPS':45} {videos}")
         print(f"  {'MediaStore entries with GPS':45} {media}")
+
+    def merge_gps_hal_fix(self):
+        insert = ("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, raw_time, "
+                  "artifact, place, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        n = 0
+        for (path,) in self.db.execute(
+                "SELECT path FROM files WHERE path LIKE '%/vendor/gps/mtkgps.dat'").fetchall():
+            for lat, lon, offset in mtk_last_fix(path):
+                self.db.execute(insert, (
+                    None, lat, lon, "system (GPS HAL)", None, None, f"file:{path}@{offset}",
+                    "Ostatnia znana pozycja GPS (last known fix)",
+                    "GPS HAL - MediaTek last known fix (data/vendor/gps/mtkgps.dat), bez znacznika czasu"))
+                n += 1
+        print(f"  {'GPS HAL last known fix':45} {n}")
 
     def merge_device_state(self):
         insert = "INSERT INTO device_state VALUES (?, ?, ?, ?, ?)"

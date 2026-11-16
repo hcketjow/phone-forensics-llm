@@ -188,7 +188,7 @@ def maps_storage_points(data):
             continue
         strings = texts_after(data, end)
         if not place_text(strings):
-            strings = [s for s in [text_before(data, best[3] - 2)] if s]   # -2: tag + length of the point
+            strings = [s for s in [text_before(data, best[3] - 2)] if s]
         places.append((match.group().decode(), best[1], best[2], place_text(strings), start))
     return places
 
@@ -341,3 +341,25 @@ def image_gps(path):
     except (KeyError, TypeError, ValueError, ZeroDivisionError, IndexError):
         return None, None, taken
     return (lat, lon, taken) if valid_point(lat, lon) else (None, None, taken)
+
+
+def mtk_last_fix(path):
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return []
+    out, seen = [], set()
+    for i in range(len(data) - 16):
+        try:
+            lat = struct.unpack_from("<d", data, i)[0]
+            lon = struct.unpack_from("<d", data, i + 8)[0]
+        except struct.error:
+            continue
+        if (valid_point(lat, lon) and abs(lat) > 0.5 and abs(lon) > 0.5
+                and not lat.is_integer() and not lon.is_integer()):
+            key = (round(lat, 5), round(lon, 5))
+            if key not in seen:
+                seen.add(key)
+                out.append((lat, lon, i))
+    return out
