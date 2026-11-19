@@ -29,7 +29,8 @@ TABLES = {
     "cookies": "browser, host, name, created_utc, last_access_utc, artifact",
     "calendar_events": "start_utc, end_utc, title, location, description, calendar, account, artifact",
     "routines": "time_utc, name, state, artifact",
-    "locations": "time_utc, latitude REAL, longitude REAL, app, time_column, raw_time, artifact, place, source",
+    "locations": "time_utc, latitude REAL, longitude REAL, app, time_column, raw_time, artifact, place, source, "
+                 "reliability, locality",
     "device_state": "time_utc, event, details, source, artifact",
     "bluetooth_devices": "mac_address, name, paired_utc, device_class, device_type, all_fields, source_file",
     "installed_apps": "package, uid INTEGER, name, source_file",
@@ -213,11 +214,16 @@ VIEWS = {
         SELECT artifact, app, source, 'events' AS stored_in, data FROM events
         UNION ALL SELECT artifact, app, source, 'settings', json_object(key, value) FROM settings
         UNION ALL SELECT artifact, app, source, 'app_data', data FROM app_data""",
+    "lokalizacje_istotne": """
+        SELECT time_utc, latitude, longitude, locality, place, source, reliability, artifact
+        FROM locations
+        WHERE reliability IN ('fizyczna', 'aktywność użytkownika')
+        ORDER BY time_utc IS NULL, time_utc""",
     "os_czasu": """
         SELECT time_utc, 'location' AS kind,
-               COALESCE(place, round(latitude, 5) || ', ' || round(longitude, 5)) AS detail,
+               COALESCE(place, locality, round(latitude, 5) || ', ' || round(longitude, 5)) AS detail,
                source AS extra, artifact
-        FROM locations WHERE time_utc IS NOT NULL
+        FROM locations WHERE time_utc IS NOT NULL AND reliability IN ('fizyczna', 'aktywność użytkownika')
         UNION ALL
         SELECT time_utc, 'app', COALESCE(app_name, package), event, artifact
         FROM app_usage WHERE time_utc IS NOT NULL AND event IN ('foreground', 'launch', 'unlocked')
@@ -252,7 +258,7 @@ VIEWS = {
         ORDER BY l.time_utc, e.time_utc""",
     "ostatnie_slady": """
         SELECT 'last position (with time)' AS what, MAX(time_utc) AS time_utc,
-               (SELECT COALESCE(place, '') || ' @ ' || round(latitude, 6) || ', ' || round(longitude, 6)
+               (SELECT COALESCE(place, locality, '') || ' @ ' || round(latitude, 6) || ', ' || round(longitude, 6)
                        || ' – ' || source
                 FROM locations WHERE time_utc IS NOT NULL ORDER BY time_utc DESC LIMIT 1) AS detail
         FROM locations

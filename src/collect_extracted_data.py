@@ -1,6 +1,7 @@
 import argparse
 import configparser
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -17,7 +18,7 @@ from file_artifacts import (MAPS_PACKAGE, TOKEN, cluster_times, image_gps, ims_l
                             maps_route_points, maps_storage_points, mtk_last_fix, service_start_times, video_gps)
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXTRACTION_DIR = os.path.join(PROJECT_DIR, "data", "EXTRACTION_FFS(A16)", "Dump")
+EXTRACTION_DIR = os.path.join(PROJECT_DIR, "data", "EXTRACTION_FFS(A22)", "Dump")
 RESULTS_DIR = os.path.join(PROJECT_DIR, "data", "results")
 APP_DIRS = ["data/data/", "data/user/0/", "data/user_de/0/", "Android/data/", "Android/media/"]
 CATEGORIES = {
@@ -283,6 +284,28 @@ def find_column(columns, patterns):
     return next((c for c in columns if c.lower() in patterns or c.lower().endswith(suffixes)), None)
 
 
+# Evidential weight of a location record, judged by its source:
+#  - "fizyczna": the device physically was there (GPS fix, geotagged media, Maps "your location");
+#  - "aktywność użytkownika": the user did something on purpose (searched a place, shared a location);
+#  - "cache / sugestia": a place only shown/cached by an app (not proof of presence) - the noise.
+# Order matters: the first matching tier wins, so physical beats cache for mixed source strings.
+LOCATION_RELIABILITY = (
+    ("fizyczna", ("Photo EXIF", "Video GPS", "media GPS", "GPS HAL", "device position")),
+    ("aktywność użytkownika", ("search history",)),
+    ("cache / sugestia", ("passive assist", "place cache", "route", "Maps – cache", "cache ")),
+)
+
+
+def location_reliability(source, time_column):
+    if time_column == "WhatsApp message time":   # shared location in a chat
+        return "aktywność użytkownika"
+    text = source or ""
+    for tier, needles in LOCATION_RELIABILITY:
+        if any(n in text for n in needles):
+            return tier
+    return "nieokreślona"   # e.g. a raw lat/lon column from an app DB - keep, flag for manual review
+
+
 def media_app(path, app):
     if app:
         return app
@@ -383,6 +406,7 @@ class Merger:
                                   ("Device state (boots, network)", self.merge_device_state),
                                   ("Bluetooth", self.merge_bluetooth),
                                   ("Final adapters", lambda: self.run_adapters(FINAL_ADAPTERS)),
+                                  ("Location reliability and locality", self.finalize_locations),
                                   ("App names and media files", self.fill_app_names_and_media),
                                   ("Table catalog", self.catalog_tables),
                                   ("Remaining data into catch-all tables", self.collect_remaining)]:
@@ -775,6 +799,10 @@ class Merger:
         print(f"  {'MediaStore entries with GPS':45} {media}")
 
     def merge_gps_hal_fix(self):
+        """Ostatni znany fix GPS z cache warstwy sprzetowej MediaTek (data/vendor/gps/mtkgps.dat):
+        fizyczna pozycja urzadzenia wyliczona przez chip, dekodowana przez mtk_last_fix(). Brak
+        wiarygodnego znacznika czasu w pliku, wiec time_utc pozostaje NULL; rekord zakotwiony
+        sciezka pliku i offsetem bajtowym."""
         insert = ("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, raw_time, "
                   "artifact, place, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
         n = 0
@@ -860,6 +888,36 @@ class Merger:
             counts["voices" if is_voice else "photos"] += 1
         for label, n in counts.items():
             print(f"  {label:45} {n}")
+
+    def finalize_locations(self):
+        """Two passes over the finished `locations` table (run after all location sources,
+        including FINAL_ADAPTERS which sets WhatsApp shared-location time):
+          1. reliability - classify each row by evidential weight (location_reliability), so the
+             cache/suggestion noise can be filtered out while nothing is deleted;
+          2. locality - offline reverse geocoding (reverse_geocoder) to a nearest-town name, stored
+             as a DERIVED value, separate from `place` (which stays what the artifact itself holds)."""
+        rows = self.db.execute("SELECT rowid, source, time_column FROM locations").fetchall()
+        self.db.executemany("UPDATE locations SET reliability = ? WHERE rowid = ?",
+                            [(location_reliability(src, tcol), rid) for rid, src, tcol in rows])
+        tiers = self.db.execute("SELECT reliability, COUNT(*) FROM locations GROUP BY reliability").fetchall()
+        for tier, n in sorted(tiers, key=lambda x: -x[1]):
+            print(f"  {tier or 'brak':45} {n}")
+        try:
+            rg = importlib.import_module("reverse_geocoder")
+        except ImportError:
+            print("  reverse_geocoder not installed - locality skipped (pip install reverse_geocoder)")
+            return
+        coords = self.db.execute(
+            "SELECT rowid, latitude, longitude FROM locations WHERE latitude IS NOT NULL").fetchall()
+        if not coords:
+            return
+        results = rg.search([(la, lo) for _, la, lo in coords], mode=1)   # mode=1: deterministic, single run
+        updates = []
+        for (rid, _, _), r in zip(coords, results):
+            parts = [r.get("name"), r.get("admin2"), r.get("cc")]
+            updates.append((", ".join(p for p in parts if p), rid))
+        self.db.executemany("UPDATE locations SET locality = ? WHERE rowid = ?", updates)
+        print(f"  {'locality (offline reverse geocoding)':45} {len(updates)}")
 
     def merge_bluetooth(self):
         self.db.execute("DELETE FROM device_info WHERE key LIKE 'bluetooth_%'")
