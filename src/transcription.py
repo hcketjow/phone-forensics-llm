@@ -15,151 +15,150 @@ import math
 import os
 import sqlite3
 import subprocess
-from config import WHISPER_MODEL
-
-RESULTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "results")
-CONFIDENCE_MIN = 0.60   # segment ponizej tej pewnosci (exp(avg_logprob)) liczony jako niepewny
-NO_SPEECH_MAX = 0.60    # segment z wyzszym prawdopodobienstwem ciszy pomijany jako nie-mowa
-
-TRANSCRIPTIONS = """CREATE TABLE IF NOT EXISTS transcriptions (
-    artifact, path, app, name, language, language_prob REAL, text,
-    avg_confidence REAL, low_conf_segments INTEGER, segments INTEGER,
-    duration_s INTEGER, model, file_time_utc, error)"""
+from adapters import CONFIDENCE_MIN, NO_SPEECH_MAX, RESULTS_DIR, TRANSCRIPTIONS, WHISPER_MODEL
+import numpy as np
+import torch
+from faster_whisper import WhisperModel
 
 
 def newest_db(results_dir):
-    runs = sorted(glob.glob(os.path.join(results_dir, "*", "data.db")), key=os.path.getmtime)
-    return runs[-1] if runs else None
+    database_paths = sorted(glob.glob(os.path.join(results_dir, "*", "data.db")), key=os.path.getmtime)
+    return database_paths[-1] if database_paths else None
 
 
 def load_model():
-    """faster-whisper: GPU gdy dostepne (float16), inaczej CPU (int8). Import leniwy, aby modul
-    dalo sie zaimportowac bez biblioteki."""
-    from faster_whisper import WhisperModel
-    try:
-        import torch
-        cuda = torch.cuda.is_available()
-    except ImportError:
-        cuda = False
+    """faster-whisper: GPU gdy dostepne (float16), inaczej CPU (int8)."""
+    cuda = torch.cuda.is_available()
     device, compute = ("cuda", "float16") if cuda else ("cpu", "int8")
     print(f"Whisper: model={WHISPER_MODEL} device={device} compute={compute}")
     return WhisperModel(WHISPER_MODEL, device=device, compute_type=compute)
 
 
-def decode_audio_array(path, sr=16000):
+def decode_audio_array(audio_path, sample_rate=16000):
     """Dekoduje audio do 16 kHz mono float32 przez ffmpeg. Omija wewnetrzny dekoder PyAV
     faster-whisper (niezgodnosc wersji `av`: open() ... 'metadata_errors')."""
-    import numpy as np
-    cmd = ["ffmpeg", "-nostdin", "-threads", "0", "-i", path,
-           "-f", "f32le", "-acodec", "pcm_f32le", "-ac", "1", "-ar", str(sr), "-"]
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if proc.returncode != 0:
-        raise RuntimeError("ffmpeg nie zdekodowal audio: " + proc.stderr.decode(errors="ignore")[-300:])
-    return np.frombuffer(proc.stdout, dtype=np.float32).copy()
+    command = ["ffmpeg", "-nostdin", "-threads", "0", "-i", audio_path,
+               "-f", "f32le", "-acodec", "pcm_f32le", "-ac", "1", "-ar", str(sample_rate), "-"]
+    process = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if process.returncode != 0:
+        raise RuntimeError("ffmpeg nie zdekodowal audio: " + process.stderr.decode(errors="ignore")[-300:])
+    return np.frombuffer(process.stdout, dtype=np.float32).copy()
 
 
-def transcribe_file(model, path):
+def transcribe_file(model, audio_path):
     """Zwraca dict z tekstem, jezykiem i pewnoscia, albo {'error': ...}."""
     try:
-        segments, info = model.transcribe(path, beam_size=5)   # natywny dekoder (PyAV) - najszybszy
-    except Exception as e1:                                     # niezgodnosc `av` -> dekoduj ffmpegiem
+        segments, info = model.transcribe(audio_path, beam_size=5)   # natywny dekoder (PyAV) - najszybszy
+    except Exception as native_decoder_error:                      # niezgodnosc `av` -> dekoduj ffmegiem
         try:
-            segments, info = model.transcribe(decode_audio_array(path), beam_size=5)
+            segments, info = model.transcribe(decode_audio_array(audio_path), beam_size=5)
         except FileNotFoundError:
-            return {"error": f"dekoder audio niedostepny ({e1}); napraw przez: pip install \"av<14\"  "
+            return {"error": f"dekoder audio niedostepny ({native_decoder_error}); napraw przez: pip install \"av<14\"  "
                              f"albo zainstaluj ffmpeg"}
-        except Exception as e2:                                 # noqa: BLE001 - raport, nie przerywaj partii
-            return {"error": f"{e1} / ffmpeg: {e2}"}
-    texts, weighted, total, low, kept = [], 0.0, 0.0, 0, 0
-    for s in segments:
-        if getattr(s, "no_speech_prob", 0) > NO_SPEECH_MAX:
+        except Exception as fallback_decoder_error:              # noqa: BLE001 - raport, nie przerywaj partii
+            return {"error": f"{native_decoder_error} / ffmpeg: {fallback_decoder_error}"}
+    transcribed_texts, weighted_confidence, total_duration, low_confidence_segments, kept_segments = [], 0.0, 0.0, 0, 0
+    for segment in segments:
+        if getattr(segment, "no_speech_prob", 0) > NO_SPEECH_MAX:
             continue
-        conf = math.exp(s.avg_logprob) if s.avg_logprob is not None else 0.0
-        dur = max(s.end - s.start, 0.01)
-        texts.append(s.text.strip())
-        weighted += conf * dur
-        total += dur
-        kept += 1
-        if conf < CONFIDENCE_MIN:
-            low += 1
+        confidence = math.exp(segment.avg_logprob) if segment.avg_logprob is not None else 0.0
+        duration = max(segment.end - segment.start, 0.01)
+        transcribed_texts.append(segment.text.strip())
+        weighted_confidence += confidence * duration
+        total_duration += duration
+        kept_segments += 1
+        if confidence < CONFIDENCE_MIN:
+            low_confidence_segments += 1
     return {
         "language": info.language,
         "language_prob": round(info.language_probability, 3),
-        "text": " ".join(t for t in texts if t),
-        "avg_confidence": round(weighted / total, 3) if total else None,
-        "low_conf_segments": low,
-        "segments": kept,
+        "text": " ".join(text for text in transcribed_texts if text),
+        "avg_confidence": round(weighted_confidence / total_duration, 3) if total_duration else None,
+        "low_conf_segments": low_confidence_segments,
+        "segments": kept_segments,
         "duration_s": round(info.duration) if getattr(info, "duration", None) else None,
     }
 
 
-def resolve_audio(db_path, exported, path, app, name):
+def resolve_audio(database_path, exported_path, original_path, application, file_name):
     """Sciezka do pliku audio. Najpierw ta z bazy (exported_path, potem path), a gdy run
     przeniesiono - katalog Voices/ liczony z polozenia data.db (Voices/<app>/<name>)."""
-    for cand in (exported, path):
-        if cand and os.path.exists(cand):
-            return cand
-    voices_dir = os.path.join(os.path.dirname(os.path.abspath(db_path)), "Voices")
-    for cand in (os.path.join(voices_dir, app or "", name or ""), os.path.join(voices_dir, name or "")):
-        if name and os.path.exists(cand):
-            return cand
-    if name and os.path.isdir(voices_dir):                       # ostatecznie: szukaj po nazwie w drzewie
-        for directory, _, files in os.walk(voices_dir):
-            if name in files:
-                return os.path.join(directory, name)
-    return exported or path
+    for candidate_path in (exported_path, original_path):
+        if candidate_path and os.path.exists(candidate_path):
+            return candidate_path
+    voices_directory = os.path.join(os.path.dirname(os.path.abspath(database_path)), "Voices")
+    candidate_paths = (
+        os.path.join(voices_directory, application or "", file_name or ""),
+        os.path.join(voices_directory, file_name or ""),
+    )
+    for candidate_path in candidate_paths:
+        if file_name and os.path.exists(candidate_path):
+            return candidate_path
+    if file_name and os.path.isdir(voices_directory):             # ostatecznie: szukaj po nazwie w drzewie
+        for current_directory, _, file_names in os.walk(voices_directory):
+            if file_name in file_names:
+                return os.path.join(current_directory, file_name)
+    return exported_path or original_path
 
 
-def run(db_path):
-    db = sqlite3.connect(db_path)
-    db.execute(TRANSCRIPTIONS)
-    db.execute("DELETE FROM transcriptions")
-    voices = db.execute(
+def run(database_path):
+    database_connection = sqlite3.connect(database_path)
+    database_connection.execute(TRANSCRIPTIONS)
+    database_connection.execute("DELETE FROM transcriptions")
+    voice_records = database_connection.execute(
         "SELECT artifact, path, exported_path, app, name, file_time_utc FROM voices").fetchall()
-    if not voices:
+    if not voice_records:
         print("Brak nagran w tabeli voices.")
-        db.close()
+        database_connection.close()
         return
-    model = load_model()
-    done = failed = 0
-    for artifact, path, exported, app, name, file_time in voices:
-        audio = resolve_audio(db_path, exported, path, app, name)
-        if not audio or not os.path.exists(audio):
-            db.execute("INSERT INTO transcriptions (artifact, path, app, name, model, file_time_utc, error) "
+    whisper_model = load_model()
+    successful_transcriptions = failed_transcriptions = 0
+    for artifact_id, original_path, exported_path, application, file_name, file_time_utc in voice_records:
+        resolved_audio_path = resolve_audio(
+            database_path, exported_path, original_path, application, file_name
+        )
+        if not resolved_audio_path or not os.path.exists(resolved_audio_path):
+            database_connection.execute("INSERT INTO transcriptions (artifact, path, app, name, model, file_time_utc, error) "
                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                       (artifact, audio, app, name, WHISPER_MODEL, file_time, "plik niedostepny"))
-            failed += 1
+                       (artifact_id, resolved_audio_path, application, file_name, WHISPER_MODEL, file_time_utc,
+                        "plik niedostepny"))
+            failed_transcriptions += 1
             continue
-        r = transcribe_file(model, audio)
-        if "error" in r:
-            db.execute("INSERT INTO transcriptions (artifact, path, app, name, model, file_time_utc, error) "
+        transcription_result = transcribe_file(whisper_model, resolved_audio_path)
+        if "error" in transcription_result:
+            database_connection.execute("INSERT INTO transcriptions (artifact, path, app, name, model, file_time_utc, error) "
                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                       (artifact, audio, app, name, WHISPER_MODEL, file_time, r["error"]))
-            failed += 1
-            print(f"  BLAD {name}: {r['error']}")
+                       (artifact_id, resolved_audio_path, application, file_name, WHISPER_MODEL, file_time_utc,
+                        transcription_result["error"]))
+            failed_transcriptions += 1
+            print(f"  BLAD {file_name}: {transcription_result['error']}")
             continue
-        db.execute("INSERT INTO transcriptions (artifact, path, app, name, language, language_prob, text, "
+        database_connection.execute("INSERT INTO transcriptions (artifact, path, app, name, language, language_prob, text, "
                    "avg_confidence, low_conf_segments, segments, duration_s, model, file_time_utc, error) "
                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                   (artifact, audio, app, name, r["language"], r["language_prob"], r["text"],
-                    r["avg_confidence"], r["low_conf_segments"], r["segments"], r["duration_s"],
-                    WHISPER_MODEL, file_time, None))
-        done += 1
-        flag = "  [NISKA PEWNOSC]" if r["low_conf_segments"] else ""
-        print(f"  {name[:35]:35} {r['language']} pewnosc={r['avg_confidence']}{flag}")
-    db.commit()
-    db.close()
-    print(f"\nTranskrypcje: {done} ok, {failed} bledow -> tabela transcriptions w {db_path}")
+                   (artifact_id, resolved_audio_path, application, file_name, transcription_result["language"],
+                    transcription_result["language_prob"], transcription_result["text"],
+                    transcription_result["avg_confidence"], transcription_result["low_conf_segments"],
+                    transcription_result["segments"], transcription_result["duration_s"],
+                    WHISPER_MODEL, file_time_utc, None))
+        successful_transcriptions += 1
+        low_confidence_flag = "  [NISKA PEWNOSC]" if transcription_result["low_conf_segments"] else ""
+        print(f"  {file_name[:35]:35} {transcription_result['language']} "
+              f"pewnosc={transcription_result['avg_confidence']}{low_confidence_flag}")
+    database_connection.commit()
+    database_connection.close()
+    print(f"\nTranskrypcje: {successful_transcriptions} ok, {failed_transcriptions} bledow -> "
+          f"tabela transcriptions w {database_path}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("db", nargs="?", default=None, help="data.db runu (domyslnie: najnowszy w data/results)")
-    args = parser.parse_args()
-    db_path = args.db or newest_db(RESULTS_DIR)
-    if not db_path or not os.path.exists(db_path):
+    command_line_arguments = parser.parse_args()
+    database_path = command_line_arguments.db or newest_db(RESULTS_DIR)
+    if not database_path or not os.path.exists(database_path):
         parser.error("nie znaleziono data.db - uruchom najpierw collect_extracted_data.py albo podaj sciezke")
-    run(db_path)
+    run(database_path)
 
 
 if __name__ == "__main__":

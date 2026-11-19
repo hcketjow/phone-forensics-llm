@@ -12,41 +12,21 @@ import tempfile
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import av
+import av.error
 import magic
-from adapters import ADAPTERS, APP_NAMES, FINAL_ADAPTERS, MESSENGERS, TABLES, VIEWS, OptionalTable
-from file_artifacts import (MAPS_PACKAGE, TOKEN, cluster_times, image_gps, ims_log_events, maps_cache_points,
-                            maps_route_points, maps_storage_points, mtk_last_fix, service_start_times, video_gps)
+from adapters import (
+    ADAPTERS, ANDROID_COLLATIONS, APP_DIRS, APP_NAMES, CATEGORIES, CONVERSATION_TABLES,
+    EXTRACTION_DIR, FINAL_ADAPTERS, FTS_SUFFIXES, LATITUDE, LOCATION_RELIABILITY, LONGITUDE,
+    MAPS_CACHE_MAX_BYTES, MAPS_PACKAGE, MEDIA_JUNK, MESSAGE_TABLES, MESSENGERS, NOT_USER,
+    PROJECT_DIR, RESULTS_DIR, SQLITE_SIDECARS, TABLES, TECHNICAL_FILES, TECHNICAL_TABLES,
+    TIME_WORDS, USER_STORAGE, VIEWS, VOICE_EXTENSIONS,
+    OptionalTable,
+)
+from file_artifacts import (
+    TOKEN, cluster_times, image_gps, ims_log_events, maps_cache_points, maps_route_points,
+    maps_storage_points, mtk_last_fix, service_start_times, video_gps,
+)
 
-PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXTRACTION_DIR = os.path.join(PROJECT_DIR, "data", "EXTRACTION_FFS(A22)", "Dump")
-RESULTS_DIR = os.path.join(PROJECT_DIR, "data", "results")
-APP_DIRS = ["data/data/", "data/user/0/", "data/user_de/0/", "Android/data/", "Android/media/"]
-CATEGORIES = {
-    "databases": ["application/vnd.sqlite3"],
-    "images": ["image/"],
-    "audio": ["audio/"],
-    "videos": ["video/"],
-    "documents": ["application/pdf", "application/msword", "application/vnd.openxmlformats-officedocument",
-                  "application/vnd.oasis.opendocument"],
-    "text": ["text/", "application/json", "application/xml"],
-}
-TECHNICAL_TABLES = {"android_metadata", "room_master_table"}
-TECHNICAL_FILES = {"androidx.work.workdb"}
-SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
-ANDROID_COLLATIONS = ("LOCALIZED", "UNICODE", "PHONEBOOK")
-TIME_WORDS = ("time", "date", "timestamp", "created", "modified", "updated", "_at", "expir", "last_")
-FTS_SUFFIXES = ("_content", "_segments", "_segdir", "_docsize", "_stat", "_data", "_idx", "_config")
-LATITUDE = ("latitude", "lat", "latitude_e6", "lat_e6", "latitude_e7", "lat_e7")
-LONGITUDE = ("longitude", "lon", "lng", "longitude_e6", "lng_e6", "lon_e6", "longitude_e7", "lng_e7", "lon_e7")
-MESSAGE_TABLES = {"message", "messages", "msg", "chat_messages", "message_table", "sms"}
-CONVERSATION_TABLES = {"chat", "chats", "conversation", "conversations", "threads", "thread", "dialogs", "participants"}
-
-MEDIA_JUNK = ("/faceeff/", "/thumbnails/", "/.thumbnails/", "/downloadable/", "/wallpaper",
-              "/cache/", "/code_cache/", "/stickers", "/emoji", "/app_webview/",
-              "/splashscreen", "/avatar")
-VOICE_EXTENSIONS = (".opus", ".m4a", ".aac", ".amr", ".ogg", ".mp3", ".wav", ".3gp")
-USER_STORAGE = ("/media/0/", "/emulated/0/", "/sdcard/")
-NOT_USER = ("/Android/data/", "/Android/obb/", "/Music/Samsung/", "/hidden/")
 
 
 def to_utc(value):
@@ -82,25 +62,27 @@ def text_or_bytes(raw):
         return raw
 
 
-def connect(path):
-    db = sqlite3.connect(path, timeout=30)
-    db.text_factory = text_or_bytes
-    for name in ANDROID_COLLATIONS:
-        db.create_collation(name, lambda a, b: (a > b) - (a < b))
-    return db
+def connect(database_path):
+    database_connection = sqlite3.connect(database_path, timeout=30)
+    database_connection.text_factory = text_or_bytes
+    for collation_name in ANDROID_COLLATIONS:
+        database_connection.create_collation(
+            collation_name, lambda left_value, right_value: (left_value > right_value) - (left_value < right_value)
+        )
+    return database_connection
 
 
-def app_from_path(path):
-    for directory in APP_DIRS:
-        if directory in path:
-            return path.split(directory, 1)[1].split("/")[0]
+def app_from_path(file_path):
+    for application_directory in APP_DIRS:
+        if application_directory in file_path:
+            return file_path.split(application_directory, 1)[1].split("/")[0]
     return ""
 
 
 def category_of(mime_type):
-    for name, prefixes in CATEGORIES.items():
-        if any(mime_type.startswith(p) for p in prefixes):
-            return name
+    for category_name, mime_prefixes in CATEGORIES.items():
+        if any(mime_type.startswith(prefix) for prefix in mime_prefixes):
+            return category_name
     return "other"
 
 
@@ -289,13 +271,6 @@ def find_column(columns, patterns):
 #  - "aktywność użytkownika": the user did something on purpose (searched a place, shared a location);
 #  - "cache / sugestia": a place only shown/cached by an app (not proof of presence) - the noise.
 # Order matters: the first matching tier wins, so physical beats cache for mixed source strings.
-LOCATION_RELIABILITY = (
-    ("fizyczna", ("Photo EXIF", "Video GPS", "media GPS", "GPS HAL", "device position")),
-    ("aktywność użytkownika", ("search history",)),
-    ("cache / sugestia", ("passive assist", "place cache", "route", "Maps – cache", "cache ")),
-)
-
-
 def location_reliability(source, time_column):
     if time_column == "WhatsApp message time":   # shared location in a chat
         return "aktywność użytkownika"
@@ -348,8 +323,9 @@ def exif_gps(path):
 def audio_duration(path):
     try:
         with av.open(path) as container:
-            return round(container.duration / av.time_base) if container.duration else None
-    except (av.FFmpegError, OSError, ValueError):
+            duration = getattr(container, "duration", None)
+            return round(duration / av.time_base) if duration else None
+    except (av.error.FFmpegError, OSError, ValueError):
         return None
 
 
@@ -641,7 +617,7 @@ class Merger:
     def merge_maps_locations(self):
         insert = ("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, raw_time, "
                   "artifact, place, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        MAX_CACHE_BYTES = 64 * 1024 * 1024
+
         timed_keys = set()
 
         for path, app in self.db.execute(
@@ -695,7 +671,7 @@ class Merger:
         for (path,) in self.db.execute(
                 "SELECT path FROM files WHERE app = ? AND path LIKE '%/files/%' "
                 "AND path NOT LIKE '%.cs' AND size BETWEEN 32 AND ?",
-                (MAPS_PACKAGE, MAX_CACHE_BYTES)).fetchall():
+                (MAPS_PACKAGE, MAPS_CACHE_MAX_BYTES)).fetchall():
             try:
                 with open(path, "rb") as f:
                     take(f.read(), f"file:{path}")

@@ -1,73 +1,63 @@
 import ollama
 from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
-NLLB_MODEL = "facebook/nllb-200-distilled-600M"
-BIELIK_MODEL = "SpeakLeash/bielik-11b-v3.0-instruct:Q4_K_M"
-JEZYK_ZRODLOWY = "eng_Latn"
-JEZYK_DOCELOWY = "pol_Latn"
+from adapters import BIELIK_MODEL, JEZYK_DOCELOWY, JEZYK_ZRODLOWY, NLLB_MODEL, WIADOMOSCI
 
 
 class TlumaczNLLB:
 
 
-    def __init__(self, nazwa_modelu: str = NLLB_MODEL):
-        print(f"Loading a model of CPU: {nazwa_modelu}")
-        self.tokenizer = AutoTokenizer.from_pretrained(nazwa_modelu)
-        self.model = AutoModelForSeq2SeqLM.from_pretrained(nazwa_modelu)
+    def __init__(self, model_name: str = NLLB_MODEL):
+        print(f"Loading a model of CPU: {model_name}")
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
+        self.model = AutoModelForSeq2SeqLM.from_pretrained(model_name)
 
 
-    def tlumacz(self, tekst: str, src: str = JEZYK_ZRODLOWY, tgt: str = JEZYK_DOCELOWY) -> str:
-        self.tokenizer.src_lang = src
-        wejscie = self.tokenizer(tekst, return_tensors="pt")
-        wyjscie = self.model.generate(
-            **wejscie,
-            forced_bos_token_id=self.tokenizer.convert_tokens_to_ids(tgt),
+    def tlumacz(self, text: str, source_language: str = JEZYK_ZRODLOWY,
+                target_language: str = JEZYK_DOCELOWY) -> str:
+        self.tokenizer.src_lang = source_language
+        tokenized_text = self.tokenizer(text, return_tensors="pt")
+        generated_tokens = self.model.generate(
+            **tokenized_text,
+            forced_bos_token_id=self.tokenizer.convert_tokens_to_ids(target_language),
             max_length=512,
         )
-        return self.tokenizer.batch_decode(wyjscie, skip_special_tokens=True)[0]
+        return self.tokenizer.batch_decode(generated_tokens, skip_special_tokens=True)[0]
 
 
-def tlumacz_bielik(tekst: str, model: str = BIELIK_MODEL) -> str:
+def tlumacz_bielik(text: str, model_name: str = BIELIK_MODEL) -> str:
     prompt = (
         "Przetłumacz poniższy tekst z języka angielskiego na polski. "
         "Zachowaj rejestr i ton oryginału (jeśli jest potoczny, tłumaczenie też ma być potoczne). "
         "Podaj wyłącznie tłumaczenie, bez komentarzy i wyjaśnień.\n\n"
-        f"Tekst: {tekst}"
+        f"Tekst: {text}"
     )
-    odpowiedz = ollama.chat(
-        model=model,
+    response = ollama.chat(
+        model=model_name,
         messages=[{"role": "user", "content": prompt}],
         options={"temperature": 0.1, "num_ctx": 8192},
     )
-    return odpowiedz["message"]["content"].strip()
-
-
-WIADOMOSCI = [
-    "I'm on my way, see u in 10",
-    "He said he'd drop the package at the usual spot",
-    "lol no way, she really said that",
-    "Call me when you land, don't text",
-]
+    return response["message"]["content"].strip()
 
 
 def main():
-    nllb = TlumaczNLLB()
+    nllb_translator = TlumaczNLLB()
 
     try:
         ollama.show(BIELIK_MODEL)
-        bielik_dostepny = True
-    except Exception as e:
-        print(f"\nBielik niedostępny ({e}). Pokażę tylko wynik NLLB.")
+        bielik_available = True
+    except Exception as error:
+        print(f"\nBielik niedostępny ({error}). Pokażę tylko wynik NLLB.")
         print("Aby włączyć porównanie: uruchom Ollamę i pobierz model:")
         print(f"    ollama pull {BIELIK_MODEL}\n")
-        bielik_dostepny = False
+        bielik_available = False
 
     print("\n" + "=" * 70)
-    for i, tekst in enumerate(WIADOMOSCI, start=1):
-        print(f"\n[A-{i:03d}] Oryginał (EN): {tekst}")
-        print(f" NLLB (PL): {nllb.tlumacz(tekst)}")
-        if bielik_dostepny:
-            print(f" Bielik (PL): {tlumacz_bielik(tekst)}")
+    for message_index, message_text in enumerate(WIADOMOSCI, start=1):
+        print(f"\n[A-{message_index:03d}] Oryginał (EN): {message_text}")
+        print(f" NLLB (PL): {nllb_translator.tlumacz(message_text)}")
+        if bielik_available:
+            print(f" Bielik (PL): {tlumacz_bielik(message_text)}")
     print("\n" + "=" * 70)
 
 

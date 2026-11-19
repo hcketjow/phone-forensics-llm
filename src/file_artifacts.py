@@ -1,29 +1,30 @@
+import mmap
 import os
 import re
 import struct
 from datetime import datetime, timezone
 
-TOKEN = re.compile(r"[A-Za-z0-9+/=_\-]{24,}")
-MAPS_PACKAGE = "com.google.android.apps.maps"
-MAPS_CS_HEADER = 8
-FEATURE_ID = re.compile(rb"0x[0-9a-f]{1,16}:0x[0-9a-f]{1,16}")
-RAW_LATLNG = re.compile(rb"(?s)\x19(.{8})[\x11\x21](.{8})|[\x11\x21](.{8})\x19(.{8})")
-LATLNG_WINDOW = 48
-JAVA_STREAM = b"\xac\xed\x00\x05"
-MY_LOCATION = b"ENTITY_TYPE_MY_LOCATION"
-ROUTE_HEADER_BYTES = 4096
-JAVA_STRING = re.compile(rb"t\x00(.)", re.S)
-TRAVEL_MODES = {"DRIVE", "TRANSIT", "WALK", "BICYCLE", "TWO_WHEELER", "TAXI", "FLY", "MIXED"}
-ROUTE_TIME_MS = (1.48e12, 2.1e12)
-IMS_LINE = re.compile(r"^(\d{2})-(\d{2}) (\d{2}:\d{2}:\d{2}) 0x([0-9A-F]{8}):(.*)$")
-IMS_KEEP = (("REG OK", "network registered"), ("DEREG", "network deregistered"),
-            ("REG FAIL", "registration failed"), ("PDN FAIL", "data connection (PDN) lost"),
-            ("IncomingCall", "incoming call"), ("Reason:", "call ended"),
-            ("ABSENT", "SIM absent"), ("NOTI SIM", "SIM event"), ("INIT SW", "IMS stack start"))
-RAT = {"13": "LTE", "20": "5G NR", "3": "3G", "1": "2G", "18": "Wi-Fi calling"}
-SERVICE_START = re.compile(r"^(\d{2})/(\d{2})/(\d{4}) (\d{2}:\d{2}:\d{2})\.\d+\s+> Created")
-ISO6709 = re.compile(rb"\xa9xyz.{4}([+-]\d{1,2}(?:\.\d+)?)([+-]\d{1,3}(?:\.\d+)?)", re.S)
-VIDEO_GPS_MAX_BYTES = 512 * 1024 * 1024
+from adapters import (
+    FEATURE_ID,
+    IMS_KEEP,
+    IMS_LINE,
+    ISO6709,
+    JAVA_STRING,
+    JAVA_STREAM,
+    LATLNG_WINDOW,
+    MAPS_CS_HEADER,
+    MAPS_PACKAGE,
+    MY_LOCATION,
+    RAT,
+    RAW_LATLNG,
+    ROUTE_HEADER_BYTES,
+    ROUTE_TIME_MS,
+    SERVICE_START,
+    TOKEN,
+    TRAVEL_MODES,
+    VIDEO_GPS_MAX_BYTES,
+)
+from PIL import Image
 
 
 def to_utc(value):
@@ -308,7 +309,6 @@ def cluster_times(times, gap_s=120):
 
 def video_gps(path):
     try:
-        import mmap
         with open(path, "rb") as f:
             if os.fstat(f.fileno()).st_size > VIDEO_GPS_MAX_BYTES:
                 return None, None
@@ -324,7 +324,6 @@ def video_gps(path):
 
 def image_gps(path):
     try:
-        from PIL import Image
         with Image.open(path) as image:
             exif = image.getexif()
             gps = exif.get_ifd(0x8825)
