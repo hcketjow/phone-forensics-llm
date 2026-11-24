@@ -6,6 +6,8 @@ import re
 import sqlite3
 from pathlib import Path
 
+from ollama_env import estimate_tokens
+
 MAX_ROWS = 20000
 
 
@@ -266,11 +268,22 @@ telefonów sprawa sprawy sprawie powiązania powiązanie powiązane między mię
 proszę powiedz opisz pokaż what where when which phone phones with have does about there this that from""".split())
 
 
+PL_LETTERS = str.maketrans("ąćęłńóśźż", "acelnoszz")
+
+
+def strip_pl(text):
+    """Porównania bez polskich znaków: "grozby" i "groźby" to to samo słowo."""
+    return str(text or "").casefold().translate(PL_LETTERS)
+
+
+STOPWORDS_ASCII = {strip_pl(w) for w in STOPWORDS}
+
+
 def keywords(question):
-    words = re.findall(r"[^\W\d_]{4,}", question.casefold())
+    words = re.findall(r"[^\W\d_]{4,}", strip_pl(question))
     stems = []
     for w in words:
-        if w in STOPWORDS:
+        if w in STOPWORDS or w in STOPWORDS_ASCII:
             continue
         stem = w[:max(4, min(7, len(w) - 2))]
         if stem not in stems:
@@ -305,7 +318,7 @@ def snippets(phones, question, limit=20):
                     artifact FROM calls"""))
             for kind, query in sources:
                 for r in db.execute(query):
-                    haystack = " ".join(str(v) for v in (r["text"], r["translated_text"], r["who"]) if v).casefold()
+                    haystack = strip_pl(" ".join(str(v) for v in (r["text"], r["translated_text"], r["who"]) if v))
                     score = sum(stem in haystack for stem in stems)
                     if numbers:
                         digits = re.sub(r"\D", "", haystack)
@@ -316,16 +329,65 @@ def snippets(phones, question, limit=20):
     return [item for _, item in found[:limit]]
 
 
+def text_items(phones):
+    """Wszystkie wiadomości i transkrypcje nagrań telefonów w sprawie – do przejrzenia przez model."""
+    items = []
+    for phone in phones:
+        if not phone.get("db_path") or not os.path.exists(phone["db_path"]):
+            continue
+        with open_ro(phone["db_path"]) as db:
+            if has_table(db, "messages"):
+                translated = col(db, "messages", "translated_text")
+                for r in db.execute(f"""SELECT time_utc, COALESCE(contact_name, contact) AS who, direction,
+                        body AS text, {translated}, source, artifact FROM messages
+                        WHERE body IS NOT NULL AND TRIM(body) != '' ORDER BY time_utc LIMIT {MAX_ROWS}"""):
+                    items.append({"phone": phone["name"], "kind": "wiadomość", **dict(r)})
+            if has_table(db, "transcriptions"):
+                translated = col(db, "transcriptions", "translated_text")
+                for r in db.execute(f"""SELECT file_time_utc AS time_utc, name AS who, NULL AS direction, text,
+                        {translated}, app AS source, artifact FROM transcriptions
+                        WHERE text IS NOT NULL AND TRIM(text) != ''"""):
+                    items.append({"phone": phone["name"], "kind": "nagranie", **dict(r)})
+    return items
+
+
+DIRECTIONS = {"sent": "wysłana do", "received": "od", "outgoing": "wychodzące do", "incoming": "przychodzące od"}
+
+
+def format_item(s, limit=260):
+    text = s.get("text") or ""
+    if s.get("translated_text") and s["translated_text"] != text:
+        text = f"{text} [tłumaczenie: {s['translated_text']}]"
+    direction = DIRECTIONS.get(s.get("direction") or "", "")
+    return (f"[{s['phone']} | {s.get('time_utc') or 'bez czasu'} | {s['kind']} {direction} {s.get('who') or ''}] "
+            f"{clip(text, limit)}")
+
+
 def clip(text, limit):
     text = re.sub(r"\s+", " ", str(text or "")).strip()
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def chat_context(case, phones, question, budget=16000):
-    """Tekst z faktami o sprawie dla Bielika. Model ma ok. 8 tys. tokenów kontekstu, więc zamiast całych
-    baz dostaje: opis sprawy, telefony z oznaczeniem powiązania, wyliczone powiązania, najważniejsze
-    kontakty i miejsca każdego telefonu oraz fragmenty pasujące do pytania."""
-    parts = [f"SPRAWA: {case['name']}", f"Opis: {case.get('description') or '(brak)'}", "", "TELEFONY W SPRAWIE:"]
+def chat_context(case, phones, question, screened=None, screened_total=None, budget_tokens=5000):
+    """Fakty o sprawie dla Bielika, mieszczące się w budget_tokens. Sekcje są dokładane według ważności,
+    aż skończy się miejsce: telefony w sprawie -> teksty wskazane przy przeszukaniu wszystkich wiadomości
+    -> teksty ze słowami z pytania -> wspólne numery i miejsca -> najczęstsze kontakty -> miejsca.
+    Pominięte z braku miejsca pozycje są policzone na końcu, żeby model wiedział, że widzi wybór."""
+    parts, used, skipped = [], 0, 0
+
+    def add(line, force=False):
+        nonlocal used, skipped
+        tokens = estimate_tokens(line)
+        if not force and used + tokens > budget_tokens:
+            skipped += 1
+            return False
+        parts.append(line)
+        used += tokens
+        return True
+
+    add(f"SPRAWA: {case['name']}", True)
+    add(f"Opis: {clip(case.get('description') or '(brak)', 600)}", True)
+    add("TELEFONY W SPRAWIE:", True)
     for p in phones:
         line = f"- {p['name']}: {p['relation_label']}"
         if p.get("note"):
@@ -338,54 +400,54 @@ def chat_context(case, phones, question, budget=16000):
                 line += f"; wiadomości od {o['messages_range'][0]} do {o['messages_range'][1]}"
         else:
             line += f"; dane jeszcze nieprzetworzone (status: {p['status']})"
-        parts.append(line)
+        add(line, True)
+
+    shown = set()
+    if screened is not None:
+        add(f"WYNIK PRZESZUKANIA: model przejrzał WSZYSTKIE {screened_total} wiadomości i transkrypcji nagrań "
+            f"w sprawie i wskazał {len(screened)} istotnych dla pytania:", True)
+        if not screened:
+            add("- żaden tekst nie został wskazany jako istotny", True)
+        for s in screened:
+            if add("- " + format_item(s, 220)):
+                shown.add((s["phone"], s.get("artifact")))
+    found = [s for s in snippets(phones, question) if (s["phone"], s.get("artifact")) not in shown]
+    if found:
+        add("FRAGMENTY ZAWIERAJĄCE SŁOWA Z PYTANIA:")
+        for s in found[:15]:
+            add("- " + format_item(s, 220))
 
     link = links(phones)
-    parts += ["", "WSPÓLNE NUMERY / IDENTYFIKATORY MIĘDZY TELEFONAMI (wyliczone automatycznie):"]
-    if link["shared_identifiers"]:
-        for s in link["shared_identifiers"][:15]:
-            per_phone = "; ".join(f"{x['phone']}: {x['messages']} wiad., {x['calls']} poł."
-                                  f"{', w kontaktach' if x['in_contacts'] else ''}" for x in s["phones"])
-            parts.append(f"- numer …{s['key']} ({', '.join(s['labels']) or 'bez nazwy'}): {per_phone}")
-    else:
-        parts.append("- brak wspólnych numerów")
-    parts += ["", "WSPÓLNE MIEJSCA MIĘDZY TELEFONAMI:"]
-    if link["shared_places"]:
-        for s in link["shared_places"][:10]:
-            how = "ta sama nazwa" if s["same_name"] else f"{s['distance_km']} km od siebie"
-            parts.append(f"- {s['phone_a']}: {s['a']['place'] or 'pozycja'} ({s['a']['time_utc'] or 'bez czasu'}) | "
-                         f"{s['phone_b']}: {s['b']['place'] or 'pozycja'} ({s['b']['time_utc'] or 'bez czasu'}) – {how}")
-    else:
-        parts.append("- brak wspólnych miejsc")
+    add("WSPÓLNE NUMERY / IDENTYFIKATORY MIĘDZY TELEFONAMI (wyliczone automatycznie):")
+    for s in link["shared_identifiers"][:15]:
+        per_phone = "; ".join(f"{x['phone']}: {x['messages']} wiad., {x['calls']} poł."
+                              f"{', w kontaktach' if x['in_contacts'] else ''}" for x in s["phones"])
+        add(f"- numer …{s['key']} ({', '.join(s['labels']) or 'bez nazwy'}): {per_phone}")
+    if not link["shared_identifiers"]:
+        add("- brak wspólnych numerów")
+    add("WSPÓLNE MIEJSCA MIĘDZY TELEFONAMI:")
+    for s in link["shared_places"][:10]:
+        how = "ta sama nazwa" if s["same_name"] else f"{s['distance_km']} km od siebie"
+        add(f"- {s['phone_a']}: {s['a']['place'] or 'pozycja'} ({s['a']['time_utc'] or 'bez czasu'}) | "
+            f"{s['phone_b']}: {s['b']['place'] or 'pozycja'} ({s['b']['time_utc'] or 'bez czasu'}) – {how}")
+    if not link["shared_places"]:
+        add("- brak wspólnych miejsc")
 
     for p in phones:
         if not p.get("db_path") or not os.path.exists(p["db_path"]):
             continue
-        parts += ["", f"TELEFON {p['name']} – najczęstsze kontakty:"]
+        add(f"TELEFON {p['name']} – najczęstsze kontakty:")
         ids = identifiers(p["db_path"])
-        top = sorted(ids.items(), key=lambda kv: -(kv[1]["messages"] + 3 * kv[1]["calls"]))[:8]
-        for key, v in top:
-            parts.append(f"- …{key} ({', '.join(sorted(v['labels'])[:2]) or 'bez nazwy'}): "
-                         f"{v['messages']} wiad., {v['calls']} poł.")
-        parts.append(f"TELEFON {p['name']} – miejsca:")
+        for key, v in sorted(ids.items(), key=lambda kv: -(kv[1]["messages"] + 3 * kv[1]["calls"]))[:8]:
+            add(f"- …{key} ({', '.join(sorted(v['labels'])[:2]) or 'bez nazwy'}): {v['messages']} wiad., {v['calls']} poł.")
+    for p in phones:
+        if not p.get("db_path") or not os.path.exists(p["db_path"]):
+            continue
+        add(f"TELEFON {p['name']} – miejsca:")
         for loc in locations(p["db_path"])[:12]:
-            coords = (f" [{loc['latitude']:.5f}, {loc['longitude']:.5f}]" if loc["latitude"] is not None else "")
-            parts.append(f"- {loc['time_utc'] or 'bez czasu'}: {loc['place'] or loc['address'] or 'pozycja'}{coords}, "
-                         f"wiarygodność {loc['reliability']}, {clip(loc['category'] or loc['source'], 60)}")
-
-    found = snippets(phones, question)
-    parts += ["", "FRAGMENTY PASUJĄCE DO PYTANIA:"]
-    if found:
-        for s in found:
-            text = s["text"] or ""
-            if s.get("translated_text") and s["translated_text"] != text:
-                text = f"{text} [tłumaczenie: {s['translated_text']}]"
-            direction = {"sent": "wysłana do", "received": "od", "outgoing": "wychodzące do",
-                         "incoming": "przychodzące od"}.get(s.get("direction") or "", "")
-            parts.append(f"- [{s['phone']} | {s['time_utc'] or 'bez czasu'} | {s['kind']} {direction} "
-                         f"{s['who'] or ''}] {clip(text, 260)}")
-    else:
-        parts.append("- brak fragmentów pasujących do słów z pytania")
-
-    context = "\n".join(parts)
-    return context if len(context) <= budget else context[:budget] + "\n[… kontekst skrócony]"
+            coords = (f" [{loc['latitude']:.4f}, {loc['longitude']:.4f}]" if loc["latitude"] is not None else "")
+            add(f"- {loc['time_utc'] or 'bez czasu'}: {loc['place'] or loc['address'] or 'pozycja'}{coords}, "
+                f"wiarygodność {loc['reliability']}")
+    if skipped:
+        parts.append(f"[Z braku miejsca w oknie modelu pominięto {skipped} pozycji – to wybór, nie pełne dane.]")
+    return "\n".join(parts)

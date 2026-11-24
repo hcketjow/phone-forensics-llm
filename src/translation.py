@@ -5,6 +5,8 @@ import re
 import sqlite3
 import requests
 
+from ollama_env import request_ctx
+
 from adapters import (
     BIELIK_MODEL, EXTRACTION_DIR, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, RESULTS_DIR,
 )
@@ -44,7 +46,7 @@ class TlumaczLLM:
                         "stream": False,
                         # num_predict: bez limitu model potrafił zapętlić się i generować do timeoutu
                         # (10 min). Limit z zapasem: tłumaczenie ma podobną liczbę tokenów co oryginał.
-                        "options": {"temperature": 0.1 if attempt == 1 else 0.3, "num_ctx": OLLAMA_NUM_CTX,
+                        "options": {"temperature": 0.1 if attempt == 1 else 0.3, "num_ctx": request_ctx(OLLAMA_NUM_CTX),
                                     "num_predict": self.max_tokens(text), "repeat_penalty": 1.1,
                                     **({"num_gpu": self.num_gpu} if self.num_gpu is not None else {})},
                     },

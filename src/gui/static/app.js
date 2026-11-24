@@ -828,14 +828,15 @@ function updateLiveAnswer(caseId) {
   if (!chatVisible(caseId)) return;
   const el = $("#chat-live"), log = $("#chat-log");
   if (!el) return;
-  const text = state.chats[caseId]?.text || "";
+  const chat = state.chats[caseId] || {};
+  const text = chat.text || "";
   el.className = `msg assistant ${text ? "" : "thinking"}`;
-  el.textContent = text || "Bielik analizuje dane…";
+  el.textContent = text || chat.status || "Bielik analizuje dane…";
   log.scrollTop = log.scrollHeight;
 }
 
 async function askBielik(caseId, question) {
-  state.chats[caseId] = { text: "", local: true };
+  state.chats[caseId] = { text: "", status: "", local: true };
   renderTabs();
   let error = null;
   try {
@@ -843,11 +844,21 @@ async function askBielik(caseId, question) {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: question }),
     });
     if (!res.ok) throw new Error((await res.json()).error);
+    // Strumień linii JSON: {"status": "..."} – postęp (przeszukiwanie), {"text": "..."} – kawałek odpowiedzi.
     const reader = res.body.getReader(), decoder = new TextDecoder();
+    let buffer = "";
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
-      state.chats[caseId].text += decoder.decode(value, { stream: true });
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line);
+        if (event.status !== undefined) state.chats[caseId].status = event.status;
+        if (event.text !== undefined) state.chats[caseId].text += event.text;
+      }
       updateLiveAnswer(caseId);
     }
   } catch (err) {
@@ -868,7 +879,7 @@ function watchServerAnswer(caseId) {
     const data = await api(`/api/cases/${caseId}/chat`).catch(() => null);
     if (!data) return;
     if (data.pending) {
-      state.chats[caseId] = { text: data.pending.text, local: false };
+      state.chats[caseId] = { text: data.pending.text, status: data.pending.status, local: false };
       updateLiveAnswer(caseId);
       watchServerAnswer(caseId);
     } else {
@@ -883,7 +894,7 @@ async function renderChat(root, error = null) {
   const caseId = state.caseId;
   const { history, pending } = await api(`/api/cases/${caseId}/chat`);
   if (state.tab !== "chat" || state.caseId !== caseId) return;   // użytkownik zdążył przejść gdzie indziej
-  if (pending && !state.chats[caseId]) state.chats[caseId] = { text: pending.text, local: false };
+  if (pending && !state.chats[caseId]) state.chats[caseId] = { text: pending.text, status: pending.status, local: false };
   const busyNow = chatBusy(caseId);
   const ready = state.case.phones.filter((p) => p.status === "gotowe").length;
   root.innerHTML = `
@@ -892,7 +903,8 @@ async function renderChat(root, error = null) {
       <div>
         <div class="chat-tools">
           <span class="hint small">Bielik widzi: opis sprawy, ${ready}/${state.case.phones.length} przetworzonych telefonów z oznaczeniem związku,
-            wyliczone powiązania i fragmenty pasujące do pytania. Odpowiedzi to pomoc, nie ustalenia.</span>
+            wyliczone powiązania oraz teksty wskazane przy przeszukaniu wszystkich wiadomości i nagrań (przed każdą odpowiedzią,
+            zwykle 1–2 min). Odpowiedzi to pomoc, nie ustalenia.</span>
           <span class="row"><button id="show-context" class="ghost small-btn">Pokaż fakty dla modelu</button>
             <button id="clear-chat" class="ghost danger small-btn" ${busyNow ? "disabled" : ""}>Wyczyść rozmowę</button></span>
         </div>

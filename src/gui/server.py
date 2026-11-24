@@ -22,7 +22,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import requests  # noqa: E402
 
 from adapters import BIELIK_MODEL, PROJECT_DIR  # noqa: E402
-from gui import analysis, jobs, store  # noqa: E402
+from gui import analysis, jobs, screening, store  # noqa: E402
+from ollama_env import estimate_tokens, request_ctx  # noqa: E402
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 CHAT_PROMPT = os.path.join(PROJECT_DIR, "prompts", "case_chat.md")
@@ -31,6 +32,7 @@ OLLAMA = "http://127.0.0.1:11434"
 # i automatyczny podział GPU/CPU – przy tym kontekście model nie mieści się cały w 8 GB VRAM.
 CHAT_OPTIONS = {"temperature": 0.2, "num_ctx": 8192, "num_predict": 1200, "repeat_penalty": 1.1}
 CHAT_HISTORY_TURNS = 6
+CHAT_HISTORY_TOKENS = 1500     # najnowsze wiadomości rozmowy, które zmieszczą się w tym budżecie
 UPLOADS = {}
 # Odpowiedzi Bielika w toku, per sprawa: {"question", "text", "started"}. Dzięki temu po przejściu do
 # innej zakładki albo odświeżeniu strony GUI pokazuje, że model wciąż odpowiada, i dotychczasowy tekst.
@@ -317,7 +319,7 @@ class Handler(BaseHTTPRequestHandler):
         with PENDING_LOCK:
             if case["id"] in PENDING:
                 raise ApiError(409, "Bielik jeszcze odpowiada na poprzednie pytanie")
-            PENDING[case["id"]] = {"question": question, "text": "", "started": store.now()}
+            PENDING[case["id"]] = {"question": question, "text": "", "status": "", "started": store.now()}
         try:
             self.stream_answer(case, question)
         finally:
@@ -325,48 +327,81 @@ class Handler(BaseHTTPRequestHandler):
                 PENDING.pop(case["id"], None)
 
     def stream_answer(self, case, question):
-        history = store.chat_history(case["id"])[-CHAT_HISTORY_TURNS * 2:]
+        """Odpowiedź jako strumień linii JSON: {"status": "..."} – postęp przygotowania (nie trafia do historii),
+        {"text": "..."} – kolejne kawałki odpowiedzi. Gdy przeglądarka się rozłączy, odpowiedź powstaje do końca."""
+        history = []
+        for m in reversed(store.chat_history(case["id"])[-CHAT_HISTORY_TURNS * 2:]):
+            if sum(estimate_tokens(h["content"]) for h in history) + estimate_tokens(m["content"]) > CHAT_HISTORY_TOKENS:
+                break
+            history.insert(0, m)
         store.add_chat(case["id"], "user", question)
-        with open(CHAT_PROMPT, encoding="utf-8") as f:
-            rules = f.read().strip()
-        context = analysis.chat_context(case, case["phones"], question)
-        messages = [{"role": "system", "content": f"{rules}\n\nFAKTY O SPRAWIE:\n{context}"}]
-        messages += [{"role": m["role"], "content": m["content"]} for m in history]
-        messages.append({"role": "user", "content": question})
-
-        # Odpowiedź strumieniowa: tekst trafia do przeglądarki w miarę generowania.
         self.send_response(200)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        answer, client = [], True
+        self.client_connected = True
+        answer = []
+
+        def emit(**event):
+            with PENDING_LOCK:
+                if "status" in event:
+                    PENDING[case["id"]]["status"] = event["status"]
+                if "text" in event:
+                    PENDING[case["id"]]["text"] = "".join(answer)
+            if self.client_connected:
+                try:
+                    self.wfile.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    self.client_connected = False
+
         try:
+            with open(CHAT_PROMPT, encoding="utf-8") as f:
+                rules = f.read().strip()
+            llm = screening.client(BIELIK_MODEL, OLLAMA, CHAT_OPTIONS["num_ctx"])
+            search_question = question
+            if history:
+                emit(status="Doprecyzowuję pytanie na podstawie rozmowy…")
+                search_question = screening.standalone_question(llm, history, question)
+            items = analysis.text_items(case["phones"])
+            emit(status=f"Przeszukuję {len(items)} wiadomości i nagrań…")
+            result = screening.screen(
+                llm, search_question, items,
+                progress=lambda done, total: emit(status=f"Przeszukuję {len(items)} wiadomości i nagrań… "
+                                                         f"partia {done}/{total}"))
+            screened = result["relevant"] if result else None
+            emit(status=f"Znaleziono {len(screened)} istotnych tekstów – Bielik pisze odpowiedź…"
+                 if screened is not None else "Bielik pisze odpowiedź…")
+            # Okno: zasady + fakty + historia + pytanie + miejsce na odpowiedź muszą się zmieścić w num_ctx,
+            # inaczej Ollama po cichu obetnie początek promptu (zasady i fakty).
+            budget = (CHAT_OPTIONS["num_ctx"] - CHAT_OPTIONS["num_predict"] - 200 - estimate_tokens(rules)
+                      - sum(estimate_tokens(m["content"]) for m in history) - 2 * estimate_tokens(question))
+            context = analysis.chat_context(case, case["phones"], search_question, screened=screened,
+                                            screened_total=len(items), budget_tokens=max(1500, budget))
+            if result and result["failed_batches"]:
+                context += (f"\nUWAGA: {result['failed_batches']} z {result['batches']} partii tekstów nie udało się "
+                            "przejrzeć – wynik przeszukania może być niepełny.")
+            if search_question != question:
+                context += f"\nPytanie śledczego w pełnej formie: {search_question}"
+            messages = [{"role": "system", "content": f"{rules}\n\nFAKTY O SPRAWIE:\n{context}"}]
+            messages += [{"role": m["role"], "content": m["content"]} for m in history]
+            messages.append({"role": "user", "content": question})
+            options = {**CHAT_OPTIONS, "num_ctx": request_ctx(CHAT_OPTIONS["num_ctx"])}
             with requests.post(f"{OLLAMA}/api/chat", json={"model": BIELIK_MODEL, "messages": messages,
-                                                           "stream": True, "options": CHAT_OPTIONS},
+                                                           "stream": True, "options": options},
                                stream=True, timeout=600) as response:
                 response.raise_for_status()
                 for line in response.iter_lines():
                     if not line:
                         continue
                     piece = json.loads(line).get("message", {}).get("content", "")
-                    if not piece:
-                        continue
-                    answer.append(piece)
-                    with PENDING_LOCK:
-                        PENDING[case["id"]]["text"] = "".join(answer)
-                    if client:   # przeglądarka mogła się rozłączyć (odświeżenie) – odpowiedź i tak powstaje do końca
-                        try:
-                            self.wfile.write(piece.encode("utf-8"))
-                            self.wfile.flush()
-                        except (BrokenPipeError, ConnectionResetError):
-                            client = False
-        except (requests.RequestException, ValueError) as error:
-            message = f"\n[błąd połączenia z Ollamą: {error}]"
+                    if piece:
+                        answer.append(piece)
+                        emit(text=piece)
+        except (requests.RequestException, ValueError, OSError) as error:
+            message = f"\n[błąd: {error}]"
             answer.append(message)
-            try:
-                self.wfile.write(message.encode("utf-8"))
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+            emit(text=message)
         finally:
             if answer:
                 store.add_chat(case["id"], "assistant", "".join(answer))

@@ -11,12 +11,15 @@ BIELIK_MODEL = "SpeakLeash/bielik-11b-v3.0-instruct:Q4_K_M"
 PROMPT = "prompts/court_expert.md"
 NUM_CTX = 8192
 # Ollama (tłumaczenie i agenci): domyślnie cały model na GPU. Kontekst 4096, bo przy 8192 Bielik 11B
-# nie mieści się w 8 GB VRAM i ~20% warstw liczy CPU. Przy 2 slotach (OLLAMA_NUM_PARALLEL=2) zmierzone
-# na RTX 4060 8 GB: 100% GPU, ok. 2x szybciej niż automatyczny podział. Gdy model się nie zmieści,
-# klient sam przechodzi na automatyczny podział GPU/CPU.
+# nie mieści się w 8 GB VRAM i ~20% warstw liczy CPU. Zmierzone na RTX 4060 8 GB: 100% GPU, ok. 1,5x
+# szybciej niż automatyczny podział. Gdy model się nie zmieści, klient sam przechodzi na automatyczny
+# podział GPU/CPU; prompt dłuższy niż okno dostaje większe okno (ollama_env.py), zamiast zostać obcięty.
 OLLAMA_NUM_CTX = 4096
 OLLAMA_NUM_GPU = 99        # liczba warstw na GPU (99 = wszystkie); None = Ollama decyduje sama
-OLLAMA_WORKERS = 2         # równoległe zapytania agentów; pełny zysk przy OLLAMA_NUM_PARALLEL=2
+# Równoległe zapytania agentów. Domyślnie 1: przy OLLAMA_NUM_PARALLEL=N Ollama dzieli okno kontekstu
+# na N części, a pełne okno dla N slotów nie mieści się w 8 GB VRAM (zysk z pomiaru "2 sloty" był
+# częściowo złudny – długie prompty były obcinane). Patrz src/ollama_env.py.
+OLLAMA_WORKERS = 1
 JEZYK_ZRODLOWY = "eng_Latn"
 JEZYK_DOCELOWY = "pol_Latn"
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

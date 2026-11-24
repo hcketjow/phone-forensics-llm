@@ -97,16 +97,15 @@ python src/fix_gps_hal.py "/ścieżka/do/data.db"        # fałszywe "fixy" chip
 Oba skrypty zmieniają bazę w miejscu (zrób kopię) i można je uruchamiać wielokrotnie.
 
 Domyślnie cały flow liczy na GPU: Whisper i analiza zdjęć (CUDA), a tłumaczenie i agenci ładują
-cały model Ollamy do VRAM (`--num-gpu 99`, kontekst 4096) i wysyłają 2 zapytania naraz
-(`--workers 2`). Na RTX 4060 8 GB to ok. 2× szybciej niż automatyczny podział GPU/CPU. Gdy model się
-nie zmieści (np. inna aplikacja zajmie VRAM), klient sam przechodzi na automatyczny podział.
-`--num-gpu auto` zostawia podział Ollamie, `--workers 1` daje najbardziej powtarzalne wyniki.
-Pełny zysk z `--workers 2` wymaga 2 slotów w Ollamie (jednorazowo):
+cały model Ollamy do VRAM (`--num-gpu 99`, kontekst 4096). Na RTX 4060 8 GB to ok. 1,5× szybciej niż
+automatyczny podział GPU/CPU. Gdy model się nie zmieści (np. inna aplikacja zajmie VRAM), klient sam
+przechodzi na automatyczny podział; `--num-gpu auto` zostawia podział Ollamie.
 
-```bash
-sudo systemctl edit ollama      # dopisać w sekcji [Service]: Environment="OLLAMA_NUM_PARALLEL=2"
-sudo systemctl restart ollama
-```
+Każde zapytanie jest sprawdzane pod kątem długości (`src/ollama_env.py`): Ollama po cichu obcina prompt
+dłuższy niż okno kontekstu (model traci wtedy instrukcje i fakty), więc prompt, który by się nie zmieścił,
+dostaje większe okno, a obcięcie wykryte w odpowiedzi powoduje ponowienie. Nie ustawiaj
+`OLLAMA_NUM_PARALLEL` powyżej 1 – Ollama dzieli wtedy okno jednego zapytania na części, a pełne okno
+dla kilku slotów nie mieści się w 8 GB VRAM (wszystko robi się wolniejsze).
 
 Wspólne reguły odrzucania szumu, które dostaje każdy agent, są w `prompts/agent_rules.md`.
 Każda decyzja, także odrzucenie tabeli jako szumu, trafia do `agent_decisions` (z powodem

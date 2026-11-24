@@ -32,10 +32,12 @@ import requests
 from adapters import (BIELIK_MODEL, EXTRACTION_DIR, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, OLLAMA_WORKERS,
                       PROJECT_DIR, RESULTS_DIR, TOKEN)
 from geo import device_zone, plausible_point
+from ollama_env import estimate_tokens, request_ctx, was_truncated
 from timeutil import to_utc
 
 RULES_PATH = os.path.join(PROJECT_DIR, "prompts", "agent_rules.md")
 TRIAGE_BATCH = 20
+TRIAGE_TOKENS = 2200     # tokenów listy tabel w jednej partii (reszta okna: zasady, instrukcja, odpowiedź)
 SAMPLE_RECORDS = 5
 SAMPLE_VALUE_CHARS = 100
 SAMPLE_RECORD_CHARS = 700
@@ -234,17 +236,27 @@ class OllamaJSON:
         self.endpoint = endpoint.rstrip("/")
         self.timeout, self.retries, self.num_ctx = timeout, retries, num_ctx
 
+    def window(self, system, user):
+        """Okno kontekstu dla tego zapytania: zwykle self.num_ctx, a gdy prompt z zapasem na odpowiedź
+        by się nie zmieścił – większe (zaokrąglone do 1024), żeby Ollama nie obcięła instrukcji."""
+        needed = estimate_tokens(system) + estimate_tokens(user) + min(MAX_ANSWER_TOKENS, 1024) + 64
+        if needed <= self.num_ctx:
+            return self.num_ctx, needed
+        return -(-needed // 1024) * 1024, needed
+
     def ask(self, system, user, schema):
         last_error = None
+        num_ctx, estimated = self.window(system, user)
         for attempt in range(1, self.retries + 1):
             try:
+                sent_ctx = request_ctx(num_ctx)
                 response = requests.post(f"{self.endpoint}/api/chat", json={
                     "model": self.model_name,
                     "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                     "format": schema,
                     "stream": False,
                     # Przy ponowieniu lekko podnosimy temperaturę, żeby nie powtórzyć tej samej pętli.
-                    "options": {"temperature": 0 if attempt == 1 else 0.3, "num_ctx": self.num_ctx,
+                    "options": {"temperature": 0 if attempt == 1 else 0.3, "num_ctx": sent_ctx,
                                 "num_predict": MAX_ANSWER_TOKENS, "repeat_penalty": 1.15,
                                 **({"num_gpu": self.num_gpu} if self.num_gpu is not None else {})},
                 }, timeout=self.timeout)
@@ -256,6 +268,11 @@ class OllamaJSON:
                     self.num_gpu = None
                 response.raise_for_status()
                 body = response.json()
+                if was_truncated(body.get("prompt_eval_count"), sent_ctx, estimated):
+                    # Ollama obcięła prompt (model nie widział instrukcji) – ponawiamy z dwa razy większym oknem
+                    num_ctx *= 2
+                    raise ValueError(f"Ollama obcięła prompt do {body.get('prompt_eval_count')} tokenów "
+                                     f"(szacunek {estimated}) – ponawiam z num_ctx={num_ctx}")
                 if body.get("done_reason") == "length":
                     raise ValueError(f"odpowiedź ucięta po {MAX_ANSWER_TOKENS} tokenach")
                 return json.loads(body["message"]["content"])
@@ -896,6 +913,21 @@ class DomainAgent:
         return totals
 
 
+def token_batches(items, render, max_items, max_tokens):
+    """Partie o ograniczonej liczbie elementów i tokenów – żeby prompt zawsze mieścił się w oknie."""
+    batches, current, size = [], [], 0
+    for item in items:
+        tokens = estimate_tokens(render(item))
+        if current and (len(current) >= max_items or size + tokens > max_tokens):
+            batches.append(current)
+            current, size = [], 0
+        current.append(item)
+        size += tokens
+    if current:
+        batches.append(current)
+    return batches
+
+
 def structure_groups(tables):
     """Tabele tej samej aplikacji o identycznych kolumnach (np. ~130 tabel baterii Samsunga
     nazwanych numerami UID) model ocenia raz, a werdykt dotyczy całej grupy."""
@@ -950,7 +982,14 @@ def inspect_joint(llm, rules, agents, table, records):
     names = [agent.domain.name for agent in agents]
     schema = {"type": "object", "required": names,
               "properties": {agent.domain.name: agent.inspect_schema() for agent in agents}}
-    answer = llm.ask(joint_system(rules, agents), prompt, schema)
+    system = joint_system(rules, agents)
+    # Szerokie tabele (setki kolumn, długie wartości) mogą dać prompt dłuższy niż okno – wtedy mniej przykładów.
+    for count in (3, 1):
+        if estimate_tokens(system) + estimate_tokens(prompt) + 1100 <= getattr(llm, "num_ctx", AGENT_NUM_CTX):
+            break
+        prompt = prompt.replace(render_sample(keywords, records, key_value),
+                                render_sample(keywords, records[:count] if not key_value else records, key_value)[:3000])
+    answer = llm.ask(system, prompt, schema)
     available = set(records[0][1]) if key_value else {c.strip() for c in table["columns"].split(",")}
     return {agent.domain.name: agent.clean_answer(answer.get(agent.domain.name), available) for agent in agents}
 
@@ -1032,7 +1071,8 @@ def select_shared(llm, agents, rules, tables, workers=1):
         **{name: {"type": "boolean"} for name in names}, "why": {"type": "string", "maxLength": 80}}}
     system = joint_system(rules, agents)
     chosen = {name: {} for name in names}
-    batches = [groups[i:i + TRIAGE_BATCH] for i in range(0, len(groups), TRIAGE_BATCH)]
+    batches = token_batches(groups, lambda g: f"{g[0]['app']} / {g[0]['db_file']} / {g[0]['original_table']}: "
+                                              f"{g[0]['columns'][:250]}", TRIAGE_BATCH, TRIAGE_TOKENS)
     print(f"  katalog: {len(tables)} tabel, {len(groups)} unikalnych struktur, {len(batches)} partii")
     calls = []
     for batch in batches:
