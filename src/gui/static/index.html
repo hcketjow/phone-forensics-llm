@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Analiza telefonów</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <aside id="sidebar">
+    <div class="brand">Analiza telefonów</div>
+    <button id="new-case" class="primary wide">+ Nowa sprawa</button>
+    <nav id="case-list"></nav>
+    <p class="hint small">Dane zostają na tym komputerze. Model: Bielik w lokalnej Ollamie.</p>
+  </aside>
+
+  <main id="main">
+    <section id="welcome" class="empty">
+      <h1>Analiza telefonów w sprawie</h1>
+      <p>Utwórz sprawę, dodaj ekstrakcje telefonów (przeciągnij folder lub archiwum), przeglądaj rozmowy
+        i pytaj Bielika o powiązania między telefonami.</p>
+    </section>
+
+    <section id="case" hidden>
+      <header class="case-header">
+        <div class="case-view">
+          <h1 id="case-title"></h1>
+          <p id="case-desc-view" class="case-desc"></p>
+        </div>
+        <div class="row header-actions">
+          <button id="edit-case" class="small-btn">✎ Edytuj sprawę</button>
+          <div class="menu">
+            <button id="case-more" class="ghost small-btn" aria-haspopup="true">Więcej ▾</button>
+            <div class="menu-list" hidden><button id="delete-case" class="danger">Usuń sprawę…</button></div>
+          </div>
+        </div>
+        <form id="case-edit" class="case-edit card" hidden>
+          <label>Nazwa sprawy<input name="name" required></label>
+          <label>Opis sprawy <span class="hint small">(Bielik dostaje go jako kontekst)</span><textarea name="description" rows="3"></textarea></label>
+          <div class="row"><button class="primary" type="submit">Zapisz</button><button type="button" class="ghost cancel">Anuluj</button></div>
+        </form>
+      </header>
+      <nav id="tabs" class="tabs" role="tablist"></nav>
+      <div id="tab-content"></div>
+    </section>
+  </main>
+
+  <template id="tpl-phones">
+    <div class="pane">
+      <h2 class="section-title">Dodaj telefon do sprawy</h2>
+      <div id="dropzone" class="dropzone" tabindex="0">
+        <strong>Przeciągnij tutaj folder ekstrakcji lub archiwum (.zip, .tar, .tar.gz)</strong>
+        <span>Można upuścić kilka telefonów naraz – każdy dostanie osobną zakładkę. Przed przesłaniem pojawi się potwierdzenie.</span>
+        <div class="row">
+          <button id="pick-folder" class="ghost">Wybierz folder…</button>
+          <button id="pick-archive" class="ghost">Wybierz archiwum…</button>
+        </div>
+        <input id="folder-input" type="file" webkitdirectory multiple hidden>
+        <input id="archive-input" type="file" accept=".zip,.tar,.gz,.tgz,.bz2,.xz" multiple hidden>
+        <div id="upload-progress" class="progress" hidden><div></div><span></span></div>
+      </div>
+
+      <div class="cards-row">
+        <div class="card">
+          <h3>Ekstrakcje już na dysku <span class="hint">(bez kopiowania)</span></h3>
+          <div id="detected"></div>
+        </div>
+        <div class="card">
+          <h3>Dodaj ze ścieżki</h3>
+          <p class="hint small">Folder ekstrakcji, archiwum albo gotowa baza <code>data.db</code>. Ścieżki z Windows (C:\…) też działają.</p>
+          <div class="row">
+            <input id="path-input" placeholder="/ścieżka/do/EXTRACTION_FFS(A16)">
+            <button id="path-add" class="primary">Dodaj</button>
+          </div>
+        </div>
+      </div>
+
+      <h2>Telefony w sprawie</h2>
+      <div id="phone-cards" class="phone-cards"></div>
+    </div>
+  </template>
+
+  <dialog id="modal"></dialog>
+  <script src="/app.js"></script>
+</body>
+</html>

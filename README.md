@@ -113,3 +113,30 @@ Każda decyzja, także odrzucenie tabeli jako szumu, trafia do `agent_decisions`
 i mapowaniem kolumn), więc wynik można zweryfikować. Nowego agenta dodaje się jako kolejny
 `Domain` w `src/agents.py`. Dane z binarnych plików (np. bufory Google Maps, EXIF) dalej
 dekodują funkcje z `file_artifacts.py`, a ich wynik jest w tabeli `locations`.
+
+## GUI (sprawy, przegląd rozmów, rozmowa z Bielikiem)
+
+```bash
+python src/gui/server.py        # otwiera http://127.0.0.1:8765
+```
+
+Aplikacja działa w przeglądarce, ale tylko lokalnie (serwer słucha na 127.0.0.1) i korzysta wyłącznie
+z biblioteki standardowej Pythona i lokalnej Ollamy.
+
+- **Sprawy** – lista po lewej. Każda sprawa ma opis, który Bielik dostaje jako kontekst.
+- **Dodawanie telefonów** (zakładka „Telefony”): przeciągnij folder ekstrakcji albo archiwum
+  (`.zip`, `.tar`, `.tar.gz`) – można kilka naraz; przesłane dane trafiają do `data/extractions/`.
+  Ekstrakcje leżące już w `data/` dodasz jednym kliknięciem bez kopiowania, a dowolną ścieżkę
+  (także `C:\...` z Windows lub gotową bazę `data.db`) – z pola „Dodaj ze ścieżki”. Telefony są
+  przetwarzane w tle przez `pipeline.py`, po jednym (wspólne GPU); postęp i log są widoczne w GUI.
+- **Związek ze sprawą** – dla każdego telefonu: „powiązany ze sprawą”, „możliwe podejrzenie
+  (niepotwierdzone)” albo „niezweryfikowany”, plus notatka. Bielik traktuje podejrzenia jako hipotezę.
+- **Zakładka telefonu** – konwersacje (z tłumaczeniem, załącznikami i transkrypcją nagrań), połączenia,
+  osoby i lokalizacje znalezione przez agentów, nagrania, log przetwarzania.
+- **Powiązania** – wyliczone automatycznie (bez modelu): wspólne numery/identyfikatory między
+  telefonami i wspólne miejsca (ta sama nazwa albo do 1 km).
+- **Rozmowa z Bielikiem** – pytania o sprawę. Model dostaje opis sprawy, telefony z oznaczeniem
+  związku, wyliczone powiązania, najczęstsze kontakty, miejsca i fragmenty danych pasujące do pytania
+  (przycisk „Pokaż fakty dla modelu” pokazuje dokładnie, co dostał). Historia rozmowy jest zapisywana.
+
+Magazyn spraw: `data/app/cases.db`. Usunięcie sprawy lub telefonu w GUI nie usuwa danych z dysku.
