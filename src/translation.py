@@ -6,14 +6,15 @@ import sqlite3
 import requests
 
 from adapters import (
-    BIELIK_MODEL, EXTRACTION_DIR, RESULTS_DIR,
+    BIELIK_MODEL, EXTRACTION_DIR, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, RESULTS_DIR,
 )
 
 
 class TlumaczLLM:
     def __init__(self, model_name: str = BIELIK_MODEL, endpoint: str = "http://127.0.0.1:11434",
-                 timeout: int = 600, retries: int = 3):
+                 timeout: int = 600, retries: int = 3, num_gpu=OLLAMA_NUM_GPU):
         self.model_name = model_name
+        self.num_gpu = num_gpu  # warstwy na GPU; None = Ollama decyduje sama
         self.endpoint = endpoint.rstrip("/")
         self.timeout = timeout
         self.retries = retries
@@ -43,11 +44,16 @@ class TlumaczLLM:
                         "stream": False,
                         # num_predict: bez limitu model potrafił zapętlić się i generować do timeoutu
                         # (10 min). Limit z zapasem: tłumaczenie ma podobną liczbę tokenów co oryginał.
-                        "options": {"temperature": 0.1 if attempt == 1 else 0.3, "num_ctx": 8192,
-                                    "num_predict": self.max_tokens(text), "repeat_penalty": 1.1},
+                        "options": {"temperature": 0.1 if attempt == 1 else 0.3, "num_ctx": OLLAMA_NUM_CTX,
+                                    "num_predict": self.max_tokens(text), "repeat_penalty": 1.1,
+                                    **({"num_gpu": self.num_gpu} if self.num_gpu is not None else {})},
                     },
                     timeout=self.timeout,
                 )
+                if response.status_code == 500 and self.num_gpu is not None:
+                    print(f"  Ollama nie załadowała modelu z num_gpu={self.num_gpu} – "
+                          "przechodzę na automatyczny podział GPU/CPU")
+                    self.num_gpu = None
                 response.raise_for_status()
                 body = response.json()
                 if body.get("done_reason") == "length":

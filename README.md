@@ -77,11 +77,35 @@ Przebieg:
    („randka”, „restauracja”) są odrzucane. Wiadomości od nadawców bez numeru (operator, alerty
    RCB, reklamy) nie trafiają do modelu.
 
-Szybsze uruchomienie (RTX 4060 8 GB: ok. 2× szybciej) – wszystkie warstwy na GPU i dwa równoległe
-zapytania; Ollama musi mieć `OLLAMA_NUM_PARALLEL=2`:
+4. **artefakty** (tylko lokalizacje, bez modelu) – pozycje z dekoderów plików binarnych
+   (tabela `locations`: chip GPS `data/vendor/gps/mtkgps.dat`, bufory Google Maps, EXIF, filmy).
+   Miejsca tylko wyświetlone w Mapach (bez czasu) są pomijane. Dekoder chipu GPS przeszukuje plik
+   na ślepo, więc jego trafienie zostaje tylko wtedy, gdy leży do 500 km od punktu strefy czasowej
+   telefonu (np. Europe/Warsaw) albo do 50 km od innej pozycji z telefonu; reszta trafia do logu
+   jako szum dekodera. Nazwę najbliższej miejscowości (offline) daje pakiet `reverse_geocoder`.
+   Sam ten etap można przeliczyć bez modelu: `python src/agents.py data.db --artifacts-only`.
+   Ta sama reguła (`src/geo.py`) działa w ekstrakcji: odrzucone trafienia chipu GPS trafiają do
+   `locations` z wiarygodnością „szum dekodera”, której widoki nie pokazują.
+
+### Naprawa istniejących baz (bez ponownej ekstrakcji)
 
 ```bash
-python src/agents.py "/ścieżka/do/data.db" --num-gpu 99 --workers 2
+python src/fix_chrome_times.py "/ścieżka/do/data.db"   # daty Chrome z roku ~2395
+python src/fix_gps_hal.py "/ścieżka/do/data.db"        # fałszywe "fixy" chipu GPS
+```
+
+Oba skrypty zmieniają bazę w miejscu (zrób kopię) i można je uruchamiać wielokrotnie.
+
+Domyślnie cały flow liczy na GPU: Whisper i analiza zdjęć (CUDA), a tłumaczenie i agenci ładują
+cały model Ollamy do VRAM (`--num-gpu 99`, kontekst 4096) i wysyłają 2 zapytania naraz
+(`--workers 2`). Na RTX 4060 8 GB to ok. 2× szybciej niż automatyczny podział GPU/CPU. Gdy model się
+nie zmieści (np. inna aplikacja zajmie VRAM), klient sam przechodzi na automatyczny podział.
+`--num-gpu auto` zostawia podział Ollamie, `--workers 1` daje najbardziej powtarzalne wyniki.
+Pełny zysk z `--workers 2` wymaga 2 slotów w Ollamie (jednorazowo):
+
+```bash
+sudo systemctl edit ollama      # dopisać w sekcji [Service]: Environment="OLLAMA_NUM_PARALLEL=2"
+sudo systemctl restart ollama
 ```
 
 Wspólne reguły odrzucania szumu, które dostaje każdy agent, są w `prompts/agent_rules.md`.

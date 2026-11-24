@@ -26,6 +26,7 @@ from file_artifacts import (
     TOKEN, cluster_times, image_gps, ims_log_events, maps_cache_points, maps_route_points,
     maps_storage_points, mtk_last_fix, service_start_times, video_gps,
 )
+from geo import plausible_point, zone_reference
 from timeutil import to_utc, webkit_to_utc
 
 
@@ -751,19 +752,38 @@ class Merger:
         """Ostatni znany fix GPS z cache warstwy sprzetowej MediaTek (data/vendor/gps/mtkgps.dat):
         fizyczna pozycja urzadzenia wyliczona przez chip, dekodowana przez mtk_last_fix(). Brak
         wiarygodnego znacznika czasu w pliku, wiec time_utc pozostaje NULL; rekord zakotwiony
-        sciezka pliku i offsetem bajtowym."""
+        sciezka pliku i offsetem bajtowym.
+
+        mtk_last_fix() przeszukuje plik bajt po bajcie, wiec wiekszosc trafien to przypadkowe pary
+        liczb (np. "pozycje" w Zatoce Gwinejskiej). Zapisywane sa tylko trafienia w kraju urzadzenia
+        (strefa czasowa telefonu) albo blisko innej pozycji fizycznej / aktywnosci uzytkownika
+        (geo.plausible_point). Odrzucone zostaja w tabeli z wiarygodnoscia "szum dekodera"."""
         insert = ("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, raw_time, "
                   "artifact, place, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        n = 0
+        tz = self.device_timezone()
+        reference = zone_reference(str(tz)) if tz is not timezone.utc else None
+        evidence = [(la, lo) for la, lo, src in self.db.execute(
+            "SELECT latitude, longitude, source FROM locations WHERE latitude IS NOT NULL")
+            if location_reliability(src, None) in ("fizyczna", "aktywność użytkownika")]
+        kept, rejected = 0, []
         for (path,) in self.db.execute(
                 "SELECT path FROM files WHERE path LIKE '%/vendor/gps/mtkgps.dat'").fetchall():
             for lat, lon, offset in mtk_last_fix(path):
+                plausible, why = plausible_point(lat, lon, reference, evidence)
+                # odrzucone tez sa zapisywane (do wgladu): "fałszywe trafienie dekodera" w zrodle daje
+                # w finalize_locations wiarygodnosc "szum dekodera", ktorej widoki nie pokazuja
                 self.db.execute(insert, (
                     None, lat, lon, "system (GPS HAL)", None, None, f"file:{path}@{offset}",
-                    "Ostatnia znana pozycja GPS (last known fix)",
-                    "GPS HAL - MediaTek last known fix (data/vendor/gps/mtkgps.dat), bez znacznika czasu"))
-                n += 1
-        print(f"  {'GPS HAL last known fix':45} {n}")
+                    "Ostatnia znana pozycja GPS (last known fix)" if plausible else "odrzucone trafienie dekodera",
+                    "GPS HAL - MediaTek last known fix (data/vendor/gps/mtkgps.dat), bez znacznika czasu; " + why))
+                if plausible:
+                    kept += 1
+                else:
+                    rejected.append((round(lat, 5), round(lon, 5), offset))
+        print(f"  {'GPS HAL last known fix':45} {kept}")
+        if rejected:
+            print(f"  {'GPS HAL – false hits (reliability: szum dekodera)':45} {len(rejected)} "
+                  f"(lat, lon, offset): {rejected[:5]}{' ...' if len(rejected) > 5 else ''}")
 
     def merge_device_state(self):
         insert = "INSERT INTO device_state VALUES (?, ?, ?, ?, ?)"

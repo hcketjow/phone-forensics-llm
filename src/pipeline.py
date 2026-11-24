@@ -3,7 +3,20 @@ import os
 import shutil
 import sqlite3
 from datetime import datetime
-from adapters import EXTRACTION_DIR, RESULTS_DIR
+from adapters import EXTRACTION_DIR, OLLAMA_NUM_GPU, OLLAMA_WORKERS, RESULTS_DIR
+
+
+def free_gpu():
+    """Zwalnia pamięć GPU po modelach PyTorcha (BLIP, YOLO, Whisper) w tym procesie, żeby Ollama
+    mogła załadować cały model językowy do VRAM w kolejnych krokach."""
+    import gc
+    gc.collect()
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except ImportError:
+        pass
 
 
 def existing_database(path):
@@ -47,6 +60,11 @@ def main():
                         help="pomija agentów LLM wyszukujących lokalizacje i osoby")
     parser.add_argument("--agents", default="lokalizacje,osoby",
                         help="agenci LLM do uruchomienia, oddzieleni przecinkami")
+    parser.add_argument("--num-gpu", default=str(OLLAMA_NUM_GPU),
+                        help="warstwy modelu Ollamy na GPU (domyślnie %(default)s = wszystkie; 'auto' = Ollama "
+                             "decyduje) – dla tłumaczenia i agentów")
+    parser.add_argument("--workers", type=int, default=OLLAMA_WORKERS,
+                        help="równoległe zapytania agentów (pełny zysk przy OLLAMA_NUM_PARALLEL >= workers)")
     parser.add_argument("--model", default="SpeakLeash/bielik-11b-v3.0-instruct:Q4_K_M",
                         help="model LLM w Ollama")
     parser.add_argument("--ollama", default="http://127.0.0.1:11434",
@@ -79,16 +97,19 @@ def main():
         print("\n[2/5] Analiza obrazów")
         from images import run as analyze_images
         analyze_images(database_path)
+        free_gpu()
 
     if not args.skip_transcription:
         print("\n[3/5] Transkrypcja nagrań Whisper")
         from transcription import run as transcribe
         transcribe(database_path)
+    free_gpu()
+    num_gpu = None if args.num_gpu.lower() == "auto" else int(args.num_gpu)
 
     if not args.skip_translation:
         print("\n[4/5] Tłumaczenie Bielikiem")
         from translation import TlumaczLLM, translate_table
-        translator = TlumaczLLM(args.model, args.ollama)
+        translator = TlumaczLLM(args.model, args.ollama, num_gpu=num_gpu)
         connection = sqlite3.connect(database_path)
         for table, column in (
             ("messages", "body"),
@@ -103,7 +124,7 @@ def main():
         print("\n[5/5] Agenci LLM (wyszukiwanie danych i odrzucanie szumu)")
         from agents import run_agents
         run_agents(database_path, [n.strip() for n in args.agents.split(",") if n.strip()],
-                   args.model, args.ollama)
+                   args.model, args.ollama, num_gpu=num_gpu, workers=args.workers)
 
     print(f"\nZakończono. Wynik SQLite: {database_path}")
 

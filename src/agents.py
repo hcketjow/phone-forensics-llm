@@ -19,6 +19,7 @@ bez śladu. Wspólne reguły odrzucania szumu są w prompts/agent_rules.md.
 import argparse
 import json
 import os
+import importlib
 import re
 import sqlite3
 import time
@@ -28,7 +29,9 @@ from datetime import datetime
 
 import requests
 
-from adapters import BIELIK_MODEL, EXTRACTION_DIR, NUM_CTX, PROJECT_DIR, RESULTS_DIR, TOKEN
+from adapters import (BIELIK_MODEL, EXTRACTION_DIR, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, OLLAMA_WORKERS,
+                      PROJECT_DIR, RESULTS_DIR, TOKEN)
+from geo import device_zone, plausible_point
 from timeutil import to_utc
 
 RULES_PATH = os.path.join(PROJECT_DIR, "prompts", "agent_rules.md")
@@ -37,9 +40,7 @@ SAMPLE_RECORDS = 5
 SAMPLE_VALUE_CHARS = 100
 SAMPLE_RECORD_CHARS = 700
 KV_SAMPLE_KEYS = 50
-# Mniejszy kontekst niż przy tłumaczeniu (NUM_CTX): z 8192 model 11B nie mieści się w 8 GB VRAM
-# i ~20% warstw liczy CPU, co spowalnia każde zapytanie. Próbki są przycinane, by zmieścić się w 4096.
-AGENT_NUM_CTX = 4096
+AGENT_NUM_CTX = OLLAMA_NUM_CTX  # próbki rekordów są przycinane, by zmieścić się w tym kontekście
 TEXT_BATCH_CHARS = 3500
 TEXT_BATCH_ITEMS = 15
 TEXT_ITEM_CHARS = 600
@@ -61,6 +62,29 @@ TEXT_SOURCES = (
     ("searches", "time_utc", "browser", ("term",), None),
     ("browser_history", "time_utc", "browser", ("title",), None),
 )
+
+
+# Etap "artefakty": wiersze tabeli `locations`, które zapisują dekodery plików binarnych
+# (file_artifacts.py: chip GPS, bufory Google Maps, EXIF, filmy). Tych plików nie ma w katalogu
+# tabel, więc bez tego etapu agent ich nie widzi.
+ARTIFACT_RELIABILITY = {"fizyczna": "wysoka", "aktywność użytkownika": "średnia", "cache / sugestia": "niska"}
+# Dekodery przeszukujące plik bajt po bajcie: każda para liczb wyglądająca jak współrzędne staje się
+# "pozycją", więc większość ich trafień to szum (np. punkty w Zatoce Gwinejskiej z mtkgps.dat).
+BLIND_DECODERS = ("GPS HAL",)
+# Miejsca tylko wyświetlone w Mapach, bez czasu – źródło samo opisuje je jako "not proof of a visit".
+SKIPPED_ARTIFACT_SOURCES = ("place cache",)
+ARTIFACT_MODEL = "dekoder (bez modelu)"  # wpis w kolumnie model: te pozycje nie pochodzą od LLM
+def locality_names(points):
+    """Najbliższa miejscowość dla każdego punktu (offline, baza GeoNames w pakiecie reverse_geocoder).
+    Bez pakietu zwraca None – punkty zostają zapisane bez nazwy."""
+    if not points:
+        return []
+    try:
+        rg = importlib.import_module("reverse_geocoder")
+    except ImportError:
+        return None
+    return [", ".join(p for p in (r.get("name"), r.get("admin2"), r.get("cc")) if p)
+            for r in rg.search(points, mode=1)]
 
 
 def system_sender(sender):
@@ -106,6 +130,8 @@ class Domain:
     # nazwę własną albo numer) albo do mention_allow (ogólne miejsca, które niosą informację).
     mention_require: str = ""
     mention_allow: str = ""
+    # Czy agent przegląda też tabelę `locations` z dekoderów plików binarnych.
+    artifacts: bool = False
 
     @property
     def table(self):
@@ -162,6 +188,7 @@ LOCATIONS = Domain(
     mention_require=r"[A-ZĄĆĘŁŃÓŚŹŻ]|\d",
     # Ogólne miejsca, które mimo braku nazwy mówią coś o aktywności użytkownika.
     mention_allow=r"(?i)^(siłowni\w*|siłownię|gym)$",
+    artifacts=True,
 )
 
 PEOPLE = Domain(
@@ -201,7 +228,7 @@ class OllamaJSON:
     """Klient Ollamy wymuszający odpowiedź zgodną ze schematem JSON (parametr `format`)."""
 
     def __init__(self, model_name=BIELIK_MODEL, endpoint="http://127.0.0.1:11434",
-                 timeout=LLM_TIMEOUT_S, retries=3, num_ctx=AGENT_NUM_CTX, num_gpu=None):
+                 timeout=LLM_TIMEOUT_S, retries=3, num_ctx=AGENT_NUM_CTX, num_gpu=OLLAMA_NUM_GPU):
         self.model_name = model_name
         self.num_gpu = num_gpu  # liczba warstw na GPU; None = Ollama decyduje sama
         self.endpoint = endpoint.rstrip("/")
@@ -221,6 +248,12 @@ class OllamaJSON:
                                 "num_predict": MAX_ANSWER_TOKENS, "repeat_penalty": 1.15,
                                 **({"num_gpu": self.num_gpu} if self.num_gpu is not None else {})},
                 }, timeout=self.timeout)
+                if response.status_code == 500 and self.num_gpu is not None:
+                    # np. inny proces zajął VRAM i cały model się nie mieści – zamiast błędu
+                    # przechodzimy na automatyczny podział GPU/CPU (wolniej, ale działa)
+                    print(f"    Ollama nie załadowała modelu z num_gpu={self.num_gpu} – "
+                          "przechodzę na automatyczny podział GPU/CPU")
+                    self.num_gpu = None
                 response.raise_for_status()
                 body = response.json()
                 if body.get("done_reason") == "length":
@@ -507,8 +540,10 @@ class DomainAgent:
             decision, reason, details, rows_saved INTEGER, rows_rejected INTEGER, model)""")
         partial = (use_tables != use_texts) and table_exists(self.db, self.domain.table)
         if partial:
-            found_by, stages = ("tabela", ("selekcja", "tabela")) if use_tables else ("tekst", ("tekst",))
-            self.db.execute(f"DELETE FROM {self.domain.table} WHERE found_by = ?", (found_by,))
+            found_by, stages = ((("tabela", "artefakt"), ("selekcja", "tabela", "artefakt")) if use_tables
+                                else (("tekst",), ("tekst",)))
+            self.db.execute(f"DELETE FROM {self.domain.table} WHERE found_by IN "
+                            f"({', '.join('?' * len(found_by))})", found_by)
             self.db.execute(f"DELETE FROM agent_decisions WHERE domain = ? AND stage IN "
                             f"({', '.join('?' * len(stages))})", (self.domain.name, *stages))
             names = ["time_utc"] + [f.name for f in self.domain.output_fields]
@@ -522,18 +557,19 @@ class DomainAgent:
         for table in ("events", "app_data", "settings"):
             self.db.execute(f"CREATE INDEX IF NOT EXISTS {table}_artifact ON {table} (artifact)")
 
-    def decide(self, stage, target, app, decision, reason, details=None, saved=0, rejected=0):
+    def decide(self, stage, target, app, decision, reason, details=None, saved=0, rejected=0, model=None):
         self.db.execute("INSERT INTO agent_decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
             self.run_at, self.domain.name, stage, target, app, decision, reason,
             json.dumps(details, ensure_ascii=False) if details is not None else None,
-            saved, rejected, self.llm.model_name))
+            saved, rejected, model or self.llm.model_name))
         self.db.commit()
 
     @staticmethod
     def row_key(time_utc, values):
         return (time_utc, *[round(v, 5) if isinstance(v, float) else normalized(v) for v in values])
 
-    def save(self, row, time_utc, category, reliability, reason, quote, found_by, app, source, artifact):
+    def save(self, row, time_utc, category, reliability, reason, quote, found_by, app, source, artifact,
+             model=None):
         values = [row.get(f.name) for f in self.domain.output_fields]
         key = self.row_key(time_utc, values)
         if key in self.seen:
@@ -541,7 +577,7 @@ class DomainAgent:
         self.seen.add(key)
         self.db.execute(f"INSERT INTO {self.domain.table} VALUES ({', '.join('?' * (len(values) + 10))})", (
             time_utc, *values, category, reliability, reason, quote, found_by, app, source, artifact,
-            self.llm.model_name))
+            model or self.llm.model_name))
         return True
 
     # -- krok 1: selekcja tabel --
@@ -701,6 +737,60 @@ class DomainAgent:
             size += len(item["text"])
         if batch:
             yield batch
+
+    def process_artifacts(self):
+        """Pozycje z dekoderów plików binarnych (tabela `locations`) – bez modelu, bo to już liczby
+        wyciągnięte z pliku. Odsiew: miejsca tylko wyświetlone w Mapach (bez czasu) oraz trafienia
+        dekoderów "na ślepo", które leżą daleko od strefy czasowej urządzenia i od innych pozycji."""
+        if not table_exists(self.db, "locations"):
+            return
+        rows = self.db.execute("""SELECT time_utc, latitude, longitude, app, place, source, reliability, artifact
+                                  FROM locations WHERE latitude IS NOT NULL AND longitude IS NOT NULL""").fetchall()
+        zone = device_zone(self.db)
+        blind = [any(d in (r[5] or "") for d in BLIND_DECODERS) for r in rows]
+        evidence = [(r[1], r[2]) for r, b in zip(rows, blind)
+                    if not b and r[6] in ("fizyczna", "aktywność użytkownika")]
+        names = locality_names([(r[1], r[2]) for r in rows])
+        if names is None:
+            print("  brak pakietu reverse_geocoder – pozycje bez nazwy miejscowości "
+                  "(pip install reverse_geocoder)")
+        saved, skipped_cache, rejected = 0, 0, []
+        for index, (time_utc, lat, lon, app, place, source, reliability, artifact) in enumerate(rows):
+            source = source or ""
+            locality = names[index] if names else None
+            if any(s in source for s in SKIPPED_ARTIFACT_SOURCES):
+                skipped_cache += 1
+                continue
+            if reliability == "szum dekodera":
+                rejected.append({"artifact": artifact, "lat": round(lat, 5), "lon": round(lon, 5),
+                                 "why": "oznaczone przez ekstrakcję jako szum dekodera"})
+                continue
+            latitude, longitude = clean_coordinates(lat, lon)
+            if latitude is None:
+                rejected.append({"artifact": artifact, "why": "niepoprawne współrzędne"})
+                continue
+            note = ""
+            if blind[index]:
+                plausible, why = plausible_point(latitude, longitude, zone, evidence)
+                if not plausible:
+                    rejected.append({"artifact": artifact, "lat": round(latitude, 5), "lon": round(longitude, 5),
+                                     "locality": locality, "why": why})
+                    continue
+                note = f"; {why}"
+            label = None if blind[index] else clean_label(place)
+            row = {"time": time_utc, "latitude": latitude, "longitude": longitude, "accuracy_m": None,
+                   "place": label or locality, "address": locality if label else None, "network": None}
+            reason = source + (f"; najbliższa miejscowość: {locality}" if locality else "") + note
+            if self.save(row, time_utc, source[:60], ARTIFACT_RELIABILITY.get(reliability, "niska"), reason,
+                         None, "artefakt", app, "locations", artifact, model=ARTIFACT_MODEL):
+                saved += 1
+        self.decide("artefakt", "locations", None, "zapisano" if saved else "brak pozycji",
+                    f"pozycje z dekoderów plików binarnych; pominięte miejsca tylko wyświetlone w Mapach: "
+                    f"{skipped_cache}; odrzucone trafienia dekoderów: {len(rejected)}",
+                    {"device_zone": zone, "rejected": rejected}, saved, skipped_cache + len(rejected),
+                    model=ARTIFACT_MODEL)
+        print(f"  artefakty: zapisano {saved}, pominięto {skipped_cache} (place cache Map), "
+              f"odrzucono {len(rejected)} (fałszywe trafienia dekodera)")
 
     def process_texts(self):
         roles = dict(self.domain.mention_roles)
@@ -982,7 +1072,7 @@ def select_shared(llm, agents, rules, tables, workers=1):
 
 
 def run_agents(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, endpoint="http://127.0.0.1:11434",
-               max_tables=None, use_tables=True, use_texts=True, num_gpu=None, workers=1):
+               max_tables=None, use_tables=True, use_texts=True, num_gpu=OLLAMA_NUM_GPU, workers=OLLAMA_WORKERS):
     unknown = [n for n in names if n not in DOMAINS]
     if unknown:
         raise ValueError(f"nieznani agenci: {', '.join(unknown)}; dostępni: {', '.join(DOMAINS)}")
@@ -1004,6 +1094,10 @@ def run_agents(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, endpoint
             started = time.monotonic()
             process_candidates(db, llm, rules, agents, candidates, max_tables, workers)
             timings.append(("analiza tabel", time.monotonic() - started))
+            for agent in agents:
+                if agent.domain.artifacts:
+                    print(f"\nAgent: {agent.domain.name} – artefakty z dekoderów plików binarnych")
+                    agent.process_artifacts()
         if use_texts:
             for agent in agents:
                 print(f"\nAgent: {agent.domain.name} – wzmianki w tekstach")
@@ -1022,6 +1116,35 @@ def run_agents(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, endpoint
         db.close()
 
 
+def run_artifacts_only(database_path, names=tuple(DOMAINS)):
+    """Przelicza tylko etap artefaktów (bez modelu), np. po doinstalowaniu reverse_geocoder.
+    Pozostałe wyniki agentów zostają."""
+    db = sqlite3.connect(database_path, timeout=30)
+    try:
+        for name in names:
+            domain = DOMAINS[name]
+            if not domain.artifacts:
+                continue
+            agent = DomainAgent(db, OllamaJSON(), domain, "")  # model nie jest wywoływany
+            if not table_exists(db, domain.table):
+                agent.prepare_tables()
+            db.execute(f"DELETE FROM {domain.table} WHERE found_by = 'artefakt'")
+            db.execute("DELETE FROM agent_decisions WHERE domain = ? AND stage = 'artefakt'", (name,))
+            columns = ["time_utc"] + [f.name for f in domain.output_fields]
+            for row in db.execute(f"SELECT {', '.join(columns)} FROM {domain.table}"):
+                agent.seen.add(agent.row_key(row[0], row[1:]))
+            print(f"\nAgent: {name} – artefakty z dekoderów plików binarnych")
+            agent.process_artifacts()
+            db.commit()
+    finally:
+        db.close()
+
+
+def gpu_layers(value):
+    """Argument --num-gpu: liczba warstw albo 'auto' (Ollama sama dzieli model między GPU i CPU)."""
+    return None if str(value).lower() == "auto" else int(value)
+
+
 def main():
     from translation import newest_db
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1033,14 +1156,21 @@ def main():
     parser.add_argument("--max-tables", type=int, help="analizuj najwyżej N kandydatów (do testów)")
     parser.add_argument("--skip-tables", action="store_true", help="pomija przegląd tabel aplikacji")
     parser.add_argument("--skip-texts", action="store_true", help="pomija wyszukiwanie wzmianek w tekstach")
-    parser.add_argument("--num-gpu", type=int, help="liczba warstw modelu na GPU (np. 99 = wszystkie)")
-    parser.add_argument("--workers", type=int, default=1,
+    parser.add_argument("--num-gpu", type=gpu_layers, default=OLLAMA_NUM_GPU,
+                        help="warstwy modelu na GPU (domyślnie %(default)s = wszystkie; 'auto' = Ollama decyduje)")
+    parser.add_argument("--artifacts-only", action="store_true",
+                        help="przelicz tylko pozycje z dekoderów plików binarnych (bez modelu)")
+    parser.add_argument("--workers", type=int, default=OLLAMA_WORKERS,
                         help="równoległe zapytania do modelu; wymaga OLLAMA_NUM_PARALLEL >= workers")
     args = parser.parse_args()
     database_path = args.db or newest_db(RESULTS_DIR, EXTRACTION_DIR)
     if not database_path or not os.path.exists(database_path):
         parser.error("nie znaleziono data.db - uruchom najpierw collect_extracted_data.py")
     names = [n.strip() for n in args.agents.split(",") if n.strip()]
+    if args.artifacts_only:
+        run_artifacts_only(database_path, names)
+        print(f"\nWyniki agentów zapisano w {database_path}")
+        return
     try:
         run_agents(database_path, names, args.model, args.ollama, args.max_tables,
                    not args.skip_tables, not args.skip_texts, args.num_gpu, args.workers)

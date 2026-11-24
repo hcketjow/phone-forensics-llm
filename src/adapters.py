@@ -10,6 +10,13 @@ NLLB_MODEL = "facebook/nllb-200-distilled-600M"
 BIELIK_MODEL = "SpeakLeash/bielik-11b-v3.0-instruct:Q4_K_M"
 PROMPT = "prompts/court_expert.md"
 NUM_CTX = 8192
+# Ollama (tłumaczenie i agenci): domyślnie cały model na GPU. Kontekst 4096, bo przy 8192 Bielik 11B
+# nie mieści się w 8 GB VRAM i ~20% warstw liczy CPU. Przy 2 slotach (OLLAMA_NUM_PARALLEL=2) zmierzone
+# na RTX 4060 8 GB: 100% GPU, ok. 2x szybciej niż automatyczny podział. Gdy model się nie zmieści,
+# klient sam przechodzi na automatyczny podział GPU/CPU.
+OLLAMA_NUM_CTX = 4096
+OLLAMA_NUM_GPU = 99        # liczba warstw na GPU (99 = wszystkie); None = Ollama decyduje sama
+OLLAMA_WORKERS = 2         # równoległe zapytania agentów; pełny zysk przy OLLAMA_NUM_PARALLEL=2
 JEZYK_ZRODLOWY = "eng_Latn"
 JEZYK_DOCELOWY = "pol_Latn"
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -42,6 +49,8 @@ VOICE_EXTENSIONS = (".opus", ".m4a", ".aac", ".amr", ".ogg", ".mp3", ".wav", ".3
 USER_STORAGE = ("/media/0/", "/emulated/0/", "/sdcard/")
 NOT_USER = ("/Android/data/", "/Android/obb/", "/Music/Samsung/", "/hidden/")
 LOCATION_RELIABILITY = (
+    # pierwsze, bo zródło odrzuconego trafienia nadal zawiera "GPS HAL" (geo.plausible_point)
+    ("szum dekodera", ("fałszywe trafienie dekodera",)),
     ("fizyczna", ("Photo EXIF", "Video GPS", "media GPS", "GPS HAL", "device position")),
     ("aktywność użytkownika", ("search history",)),
     ("cache / sugestia", ("passive assist", "place cache", "route", "Maps – cache", "cache ")),
