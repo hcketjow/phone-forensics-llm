@@ -101,6 +101,10 @@ def run(database_path):
     database_connection = sqlite3.connect(database_path)
     database_connection.execute(IMAGE_ANALYSIS)
     database_connection.execute(DETECTIONS)
+    for column in ("translated_text", "translation_model"):
+        columns = {row[1] for row in database_connection.execute("PRAGMA table_info(image_analysis)")}
+        if column not in columns:
+            database_connection.execute(f"ALTER TABLE image_analysis ADD COLUMN {column} TEXT")
     database_connection.execute("DROP VIEW IF EXISTS obrazy_opis")
     database_connection.execute(OBRAZY_OPIS)
     database_connection.execute("DELETE FROM image_analysis")

@@ -5,19 +5,13 @@ from dataclasses import dataclass
 WHISPER_MODEL = "small"
 YOLO_WAGI = "yolo26n.pt"
 YOLO_PROG = 0.4
+CAPTION_MODEL = "Salesforce/blip-image-captioning-base"
 NLLB_MODEL = "facebook/nllb-200-distilled-600M"
 BIELIK_MODEL = "SpeakLeash/bielik-11b-v3.0-instruct:Q4_K_M"
-BIELIK = BIELIK_MODEL
 PROMPT = "prompts/court_expert.md"
 NUM_CTX = 8192
 JEZYK_ZRODLOWY = "eng_Latn"
 JEZYK_DOCELOWY = "pol_Latn"
-WIADOMOSCI = [
-    "I'm on my way, see u in 10",
-    "He said he'd drop the package at the usual spot",
-    "lol no way, she really said that",
-    "Call me when you land, don't text",
-]
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXTRACTION_DIR = os.path.join(PROJECT_DIR, "data", "EXTRACTION_FFS(A22)", "Dump")
 RESULTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "results")
@@ -56,14 +50,16 @@ CAPTION_MAX_TOKENS = 40
 CONFIDENCE_MIN = 0.60
 NO_SPEECH_MAX = 0.60
 IMAGE_ANALYSIS = """CREATE TABLE IF NOT EXISTS image_analysis (artifact, path, app, name, taken_utc, file_time_utc,
-    img_w INTEGER, img_h INTEGER, description, description_lang, objects INTEGER, labels, model, error)"""
+    img_w INTEGER, img_h INTEGER, description, description_lang, objects INTEGER, labels, model, error,
+    translated_text, translation_model)"""
 DETECTIONS = """CREATE TABLE IF NOT EXISTS detections (
     artifact, path, app, name, taken_utc,
     label, label_pl, confidence REAL,
     bx REAL, by REAL, bw REAL, bh REAL, model)"""
 OBRAZY_OPIS = """CREATE VIEW obrazy_opis AS
     SELECT artifact, COALESCE(taken_utc, file_time_utc) AS czas, app, name,
-           description, description_lang, objects, labels
+           COALESCE(translated_text, description) AS description,
+           description_lang, objects, labels
     FROM image_analysis
     WHERE error IS NULL
     ORDER BY czas"""
@@ -115,7 +111,7 @@ VIDEO_GPS_MAX_BYTES = 512 * 1024 * 1024
 TRANSCRIPTIONS = """CREATE TABLE IF NOT EXISTS transcriptions (
     artifact, path, app, name, language, language_prob REAL, text,
     avg_confidence REAL, low_conf_segments INTEGER, segments INTEGER,
-    duration_s INTEGER, model, file_time_utc, error)"""
+    duration_s INTEGER, model, file_time_utc, error, translated_text, translation_model)"""
 
 MESSENGERS = {
     "com.android.providers.telephony": "SMS/MMS (system)", "com.google.android.apps.messaging": "Google Messages",
@@ -158,6 +154,9 @@ TABLES = {
     "photos": "file_time_utc, taken_utc, app, name, path, size INTEGER, "
               "latitude REAL, longitude REAL, has_gps INTEGER, exported_path, artifact",
     "voices": "file_time_utc, app, name, path, size INTEGER, duration_s INTEGER, exported_path, artifact",
+    "transcriptions": "artifact, path, app, name, language, language_prob REAL, text, "
+                      "avg_confidence REAL, low_conf_segments INTEGER, segments INTEGER, "
+                      "duration_s INTEGER, model, file_time_utc, error, translated_text, translation_model",
     "messengers": "package, name, detected_by, installed, files INTEGER, records INTEGER",
     "events": "time_utc, app, source, time_column, summary, data, artifact",
     "settings": "app, source, key, value, artifact",
@@ -233,24 +232,24 @@ ADAPTERS = [
     Adapter("Accounts", "accounts", ["accounts_ce.db", "accounts_de.db", "accounts.db"], {"a": "accounts"}, """
         SELECT name, type, '{db}', '{a}:' || {a_id} FROM {a}"""),
     Adapter("History", "browser_history", ["History"], {"v": "visits", "u": "urls"}, """
-        SELECT utc(v.visit_time), '{app}', u.url, u.title, '{v}:' || v.{v_id}
+        SELECT webkit_utc(v.visit_time), '{app}', u.url, u.title, '{v}:' || v.{v_id}
         FROM {v} v JOIN {u} u ON u.id = v.url"""),
     Adapter("History", "browser_history", ["places.sqlite"], {"v": "moz_historyvisits", "p": "moz_places"}, """
         SELECT utc(v.visit_date), '{app}', p.url, p.title, '{v}:' || v.{v_id}
         FROM {v} v JOIN {p} p ON p.id = v.place_id"""),
     Adapter("Searches", "searches", ["History"], {"k": "keyword_search_terms", "u": "urls"}, """
-        SELECT utc(u.last_visit_time), '{app}', k.term, u.url, '{k}:' || k.{k_id}
+        SELECT webkit_utc(u.last_visit_time), '{app}', k.term, u.url, '{k}:' || k.{k_id}
         FROM {k} k LEFT JOIN {u} u ON u.id = k.url_id"""),
     Adapter("Typed URLs", "typed_urls", ["Network Action Predictor"], {"n": "network_action_predictor"}, """
         SELECT '{app}', user_text, url, number_of_hits, '{n}:' || {n_id} FROM {n}"""),
     Adapter("Downloads", "downloads", ["History"], {"d": "downloads"}, """
-        SELECT utc(start_time), '{app}', target_path, tab_url, total_bytes, '{d}:' || {d_id} FROM {d}"""),
+        SELECT webkit_utc(start_time), '{app}', target_path, tab_url, total_bytes, '{d}:' || {d_id} FROM {d}"""),
     Adapter("Saved logins (no passwords)", "saved_logins", ["Login Data"], {"l": "logins"}, """
-        SELECT utc(date_created), '{app}', origin_url, username_value, '{l}:' || {l_id} FROM {l}"""),
+        SELECT webkit_utc(date_created), '{app}', origin_url, username_value, '{l}:' || {l_id} FROM {l}"""),
     Adapter("Autofill", "autofill", ["Web Data"], {"a": "autofill"}, """
         SELECT utc(date_created), utc(date_last_used), '{app}', name, value, count, '{a}:' || {a_id} FROM {a}"""),
     Adapter("Cookies", "cookies", ["Cookies"], {"c": "cookies"}, """
-        SELECT '{app}', host_key, name, utc(creation_utc), utc(last_access_utc), '{c}:' || {c_id} FROM {c}"""),
+        SELECT '{app}', host_key, name, webkit_utc(creation_utc), webkit_utc(last_access_utc), '{c}:' || {c_id} FROM {c}"""),
     Adapter("Cookies", "cookies", ["cookies.sqlite"], {"c": "moz_cookies"}, """
         SELECT '{app}', host, name, utc(creationTime), utc(lastAccessed), '{c}:' || {c_id} FROM {c}"""),
     Adapter("Calendar", "calendar_events", ["calendar.db"],
@@ -327,6 +326,14 @@ FINAL_ADAPTERS = [
 
 VIEWS = {
     "messages_with_attachments": "SELECT * FROM messages WHERE type != 'text'",
+    "transkrypcje_nagran": """
+        SELECT COALESCE(t.file_time_utc, v.file_time_utc) AS czas,
+               t.app, t.name, t.language, t.text, t.translated_text,
+               t.avg_confidence,
+               t.low_conf_segments, t.duration_s, t.model, t.error, t.artifact
+        FROM transcriptions t
+        LEFT JOIN voices v ON v.artifact = t.artifact
+        ORDER BY czas""",
     "all_records": """
         SELECT artifact, app, source, 'events' AS stored_in, data FROM events
         UNION ALL SELECT artifact, app, source, 'settings', json_object(key, value) FROM settings

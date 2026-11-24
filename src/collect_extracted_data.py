@@ -26,33 +26,8 @@ from file_artifacts import (
     TOKEN, cluster_times, image_gps, ims_log_events, maps_cache_points, maps_route_points,
     maps_storage_points, mtk_last_fix, service_start_times, video_gps,
 )
+from timeutil import to_utc, webkit_to_utc
 
-
-
-def to_utc(value):
-    if value is None or value == "":
-        return None
-    if isinstance(value, bytes):
-        value = value.decode("utf-8", "replace")
-    try:
-        if isinstance(value, (int, float)):
-            timestamp = float(value)
-            while abs(timestamp) > 1e11:
-                timestamp /= 1000
-            result = datetime.fromtimestamp(timestamp, timezone.utc)
-        else:
-            text = str(value).strip()
-            try:
-                result = datetime.fromisoformat(text.replace("Z", "+00:00"))
-            except ValueError:
-                result = datetime.strptime(text, "%Y:%m:%d %H:%M:%S")
-            if result.tzinfo is None:
-                result = result.replace(tzinfo=timezone.utc)
-            else:
-                result = result.astimezone(timezone.utc)
-    except (TypeError, ValueError, OverflowError, OSError):
-        return None
-    return result.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def text_or_bytes(raw):
@@ -266,19 +241,14 @@ def find_column(columns, patterns):
     return next((c for c in columns if c.lower() in patterns or c.lower().endswith(suffixes)), None)
 
 
-# Evidential weight of a location record, judged by its source:
-#  - "fizyczna": the device physically was there (GPS fix, geotagged media, Maps "your location");
-#  - "aktywność użytkownika": the user did something on purpose (searched a place, shared a location);
-#  - "cache / sugestia": a place only shown/cached by an app (not proof of presence) - the noise.
-# Order matters: the first matching tier wins, so physical beats cache for mixed source strings.
 def location_reliability(source, time_column):
-    if time_column == "WhatsApp message time":   # shared location in a chat
+    if time_column == "WhatsApp message time":
         return "aktywność użytkownika"
     text = source or ""
     for tier, needles in LOCATION_RELIABILITY:
         if any(n in text for n in needles):
             return tier
-    return "nieokreślona"   # e.g. a raw lat/lon column from an app DB - keep, flag for manual review
+    return "nieokreślona"
 
 
 def media_app(path, app):
@@ -357,6 +327,9 @@ class Merger:
             self.db.execute("ATTACH DATABASE ? AS raw", (raw_path,))
             self.S = "raw"
         self.db.create_function("utc", 1, to_utc, deterministic=True)
+        # Chrome zapisuje czas jako mikrosekundy od 1601 roku (historia, wyszukiwania, pobrania,
+        # loginy, ciasteczka); utc() dawałoby daty z roku ~2395
+        self.db.create_function("webkit_utc", 1, webkit_to_utc, deterministic=True)
         self.db.execute("CREATE INDEX IF NOT EXISTS files_path ON files (path)")
         for table, columns in TABLES.items():
             self.db.execute(f"DROP TABLE IF EXISTS {table}")
@@ -887,7 +860,7 @@ class Merger:
             "SELECT rowid, latitude, longitude FROM locations WHERE latitude IS NOT NULL").fetchall()
         if not coords:
             return
-        results = rg.search([(la, lo) for _, la, lo in coords], mode=1)   # mode=1: deterministic, single run
+        results = rg.search([(la, lo) for _, la, lo in coords], mode=1)
         updates = []
         for (rid, _, _), r in zip(coords, results):
             parts = [r.get("name"), r.get("admin2"), r.get("cc")]
@@ -928,22 +901,45 @@ def extraction_name(path):
     return re.sub(r"[^\w\-.]", "_", parts[-1]) if parts else "extraction"
 
 
+def extract(extraction, results=RESULTS_DIR, no_media=False):
+    run_dir = os.path.join(results, f"{extraction_name(extraction)}_{datetime.now():%Y-%m-%d_%H%M%S}")
+    os.makedirs(run_dir)
+    database_path = os.path.join(run_dir, "data.db")
+    with tempfile.TemporaryDirectory() as tmp:
+        raw = os.path.join(tmp, "raw.db")
+        Collector(extraction, database_path, raw).run()
+        Merger(database_path, raw, None if no_media else run_dir).run()
+    return run_dir, database_path
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("extraction", nargs="?", default=EXTRACTION_DIR,
                         help="folder with the unpacked file-system extraction (default: %(default)s)")
     parser.add_argument("--results", default=RESULTS_DIR, help="where the run folder is created (default: %(default)s)")
     parser.add_argument("--no-media", action="store_true", help="do not copy photos and voices to Photos/ and Voices/")
+    parser.add_argument("--transcribe", action="store_true",
+                        help="transcribe exported voice recordings with Whisper and save text to data.db")
+    parser.add_argument("--translate", action="store_true",
+                        help="translate message bodies, transcripts and image descriptions to Polish with Bielik")
     args = parser.parse_args()
     if not os.path.isdir(args.extraction):
         parser.error(f"extraction folder not found: {args.extraction}")
-    run_dir = os.path.join(args.results, f"{extraction_name(args.extraction)}_{datetime.now():%Y-%m-%d_%H%M%S}")
-    os.makedirs(run_dir)
-    path = os.path.join(run_dir, "data.db")
-    with tempfile.TemporaryDirectory() as tmp:
-        raw = os.path.join(tmp, "raw.db")
-        Collector(args.extraction, path, raw).run()
-        Merger(path, raw, None if args.no_media else run_dir).run()
+    run_dir, path = extract(args.extraction, args.results, args.no_media)
+    if args.transcribe:
+        from transcription import run as transcribe
+        print("\nTranscription (Whisper):")
+        transcribe(path)
+    if args.translate:
+        from translation import TlumaczLLM, translate_table
+        print("\nTranslation (Bielik via Ollama):")
+        translator = TlumaczLLM()
+        database_connection = sqlite3.connect(path)
+        translate_table(database_connection, translator, "messages", "body")
+        translate_table(database_connection, translator, "transcriptions", "text")
+        translate_table(database_connection, translator, "image_analysis", "description")
+        database_connection.commit()
+        database_connection.close()
     print("\nResult:", run_dir)
 
 

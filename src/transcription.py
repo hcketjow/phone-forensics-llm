@@ -1,33 +1,33 @@
-"""Transkrypcja nagran glosowych (tabela `voices` w data.db) modelem Whisper.
-
-Uruchamiany jako osobny etap PO collect_extracted_data.py i PRZED Bielikiem (zwalnia GPU po
-sobie, zgodnie z ograniczeniem 8 GB). Dla kazdego nagrania zapisuje tekst, wykryty jezyk oraz
-srednia pewnosc (i liczbe niepewnych segmentow), aby w opinii mozna bylo oznaczyc fragmenty
-niepewne. Wynik trafia do tabeli `transcriptions` w tym samym data.db, z odwolaniem do artefaktu.
-
-Uzycie:
-    python transcription.py                      # najnowszy run w data/results
-    python transcription.py sciezka/do/data.db   # konkretny run
-"""
 import argparse
 import glob
 import math
 import os
+import re
 import sqlite3
 import subprocess
-from adapters import CONFIDENCE_MIN, NO_SPEECH_MAX, RESULTS_DIR, TRANSCRIPTIONS, WHISPER_MODEL
+from adapters import (
+    CONFIDENCE_MIN, EXTRACTION_DIR, NO_SPEECH_MAX, RESULTS_DIR, TRANSCRIPTIONS, WHISPER_MODEL,
+)
 import numpy as np
 import torch
 from faster_whisper import WhisperModel
 
 
-def newest_db(results_dir):
+def newest_db(results_dir, extraction_dir=None):
     database_paths = sorted(glob.glob(os.path.join(results_dir, "*", "data.db")), key=os.path.getmtime)
+    if extraction_dir:
+        extraction_name = os.path.basename(os.path.dirname(os.path.abspath(extraction_dir)))
+        result_prefix = re.sub(r"[^\w\-.]", "_", extraction_name) + "_"
+        matching_paths = [
+            path for path in database_paths
+            if os.path.basename(os.path.dirname(path)).startswith(result_prefix)
+        ]
+        if matching_paths:
+            return matching_paths[-1]
     return database_paths[-1] if database_paths else None
 
 
 def load_model():
-    """faster-whisper: GPU gdy dostepne (float16), inaczej CPU (int8)."""
     cuda = torch.cuda.is_available()
     device, compute = ("cuda", "float16") if cuda else ("cpu", "int8")
     print(f"Whisper: model={WHISPER_MODEL} device={device} compute={compute}")
@@ -35,8 +35,6 @@ def load_model():
 
 
 def decode_audio_array(audio_path, sample_rate=16000):
-    """Dekoduje audio do 16 kHz mono float32 przez ffmpeg. Omija wewnetrzny dekoder PyAV
-    faster-whisper (niezgodnosc wersji `av`: open() ... 'metadata_errors')."""
     command = ["ffmpeg", "-nostdin", "-threads", "0", "-i", audio_path,
                "-f", "f32le", "-acodec", "pcm_f32le", "-ac", "1", "-ar", str(sample_rate), "-"]
     process = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -46,16 +44,15 @@ def decode_audio_array(audio_path, sample_rate=16000):
 
 
 def transcribe_file(model, audio_path):
-    """Zwraca dict z tekstem, jezykiem i pewnoscia, albo {'error': ...}."""
     try:
-        segments, info = model.transcribe(audio_path, beam_size=5)   # natywny dekoder (PyAV) - najszybszy
-    except Exception as native_decoder_error:                      # niezgodnosc `av` -> dekoduj ffmegiem
+        segments, info = model.transcribe(audio_path, beam_size=5)
+    except Exception as native_decoder_error:
         try:
             segments, info = model.transcribe(decode_audio_array(audio_path), beam_size=5)
         except FileNotFoundError:
             return {"error": f"dekoder audio niedostepny ({native_decoder_error}); napraw przez: pip install \"av<14\"  "
                              f"albo zainstaluj ffmpeg"}
-        except Exception as fallback_decoder_error:              # noqa: BLE001 - raport, nie przerywaj partii
+        except Exception as fallback_decoder_error:
             return {"error": f"{native_decoder_error} / ffmpeg: {fallback_decoder_error}"}
     transcribed_texts, weighted_confidence, total_duration, low_confidence_segments, kept_segments = [], 0.0, 0.0, 0, 0
     for segment in segments:
@@ -81,8 +78,6 @@ def transcribe_file(model, audio_path):
 
 
 def resolve_audio(database_path, exported_path, original_path, application, file_name):
-    """Sciezka do pliku audio. Najpierw ta z bazy (exported_path, potem path), a gdy run
-    przeniesiono - katalog Voices/ liczony z polozenia data.db (Voices/<app>/<name>)."""
     for candidate_path in (exported_path, original_path):
         if candidate_path and os.path.exists(candidate_path):
             return candidate_path
@@ -94,7 +89,7 @@ def resolve_audio(database_path, exported_path, original_path, application, file
     for candidate_path in candidate_paths:
         if file_name and os.path.exists(candidate_path):
             return candidate_path
-    if file_name and os.path.isdir(voices_directory):             # ostatecznie: szukaj po nazwie w drzewie
+    if file_name and os.path.isdir(voices_directory):
         for current_directory, _, file_names in os.walk(voices_directory):
             if file_name in file_names:
                 return os.path.join(current_directory, file_name)
@@ -104,11 +99,22 @@ def resolve_audio(database_path, exported_path, original_path, application, file
 def run(database_path):
     database_connection = sqlite3.connect(database_path)
     database_connection.execute(TRANSCRIPTIONS)
+    for column in ("translated_text", "translation_model"):
+        columns = {row[1] for row in database_connection.execute("PRAGMA table_info(transcriptions)")}
+        if column not in columns:
+            database_connection.execute(f"ALTER TABLE transcriptions ADD COLUMN {column} TEXT")
     database_connection.execute("DELETE FROM transcriptions")
     voice_records = database_connection.execute(
         "SELECT artifact, path, exported_path, app, name, file_time_utc FROM voices").fetchall()
     if not voice_records:
-        print("Brak nagran w tabeli voices.")
+        voices_directory = os.path.join(os.path.dirname(os.path.abspath(database_path)), "Voices")
+        if os.path.isdir(voices_directory):
+            exported_files = sum(len(file_names) for _, _, file_names in os.walk(voices_directory))
+            print(f"Brak nagran w tabeli voices (wybrana baza: {database_path}; "
+                  f"katalog Voices zawiera {exported_files} plikow).")
+        else:
+            print(f"Brak nagran w tabeli voices (wybrana baza: {database_path}; "
+                  "brak katalogu Voices).")
         database_connection.close()
         return
     whisper_model = load_model()
@@ -155,7 +161,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("db", nargs="?", default=None, help="data.db runu (domyslnie: najnowszy w data/results)")
     command_line_arguments = parser.parse_args()
-    database_path = command_line_arguments.db or newest_db(RESULTS_DIR)
+    database_path = command_line_arguments.db or newest_db(RESULTS_DIR, EXTRACTION_DIR)
     if not database_path or not os.path.exists(database_path):
         parser.error("nie znaleziono data.db - uruchom najpierw collect_extracted_data.py albo podaj sciezke")
     run(database_path)
