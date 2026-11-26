@@ -1,14 +1,3 @@
-"""Oznaczenie fałszywych trafień dekodera chipu GPS (mtkgps.dat) w istniejącej bazie data.db.
-
-Starsza wersja merge_gps_hal_fix zapisywała każde trafienie mtk_last_fix() – a dekoder przeszukuje
-plik bajt po bajcie, więc większość "pozycji" to przypadkowe pary liczb (np. w Zatoce Gwinejskiej),
-wszystkie z wiarygodnością "fizyczna". Skrypt ocenia je tą samą regułą co nowa ekstrakcja
-(geo.plausible_point: kraj urządzenia według strefy czasowej albo bliskość innej pozycji) i:
-  - wiarygodne trafienia: dopisuje uzasadnienie do kolumny source,
-  - fałszywe: ustawia reliability = "szum dekodera" (widoki ich nie pokazują) i opis w place/source.
-Nic nie jest usuwane. Przetwarzane są tylko wiersze jeszcze nieocenione, więc skrypt można
-uruchomić wielokrotnie.
-"""
 import argparse
 import sqlite3
 
@@ -21,13 +10,13 @@ def fix(database_path):
     db = sqlite3.connect(database_path)
     reference = device_zone(db)
     print(f"  strefa urządzenia: {reference or 'nie znaleziono – zostaje tylko bliskość innych pozycji'}")
-    evidence = [(la, lo) for la, lo in db.execute(
+    evidence = [(latitude, longitude) for latitude, longitude in db.execute(
         "SELECT latitude, longitude FROM locations WHERE latitude IS NOT NULL AND source NOT LIKE 'GPS HAL%' "
         "AND reliability IN ('fizyczna', 'aktywność użytkownika')")]
     kept = rejected = 0
-    for rowid, lat, lon in db.execute(
+    for rowid, latitude, longitude in db.execute(
             "SELECT rowid, latitude, longitude FROM locations WHERE source = ?", (ORIGINAL_SOURCE,)).fetchall():
-        plausible, why = plausible_point(lat, lon, reference, evidence)
+        plausible, why = plausible_point(latitude, longitude, reference, evidence)
         if plausible:
             db.execute("UPDATE locations SET source = source || '; ' || ? WHERE rowid = ?", (why, rowid))
             kept += 1

@@ -1,7 +1,6 @@
 import argparse
 import configparser
 import hashlib
-import importlib
 import json
 import os
 import re
@@ -11,14 +10,20 @@ import subprocess
 import tempfile
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
 import av
 import av.error
 import magic
+try:
+    import reverse_geocoder
+except ImportError:
+    reverse_geocoder = None
+
 from adapters import (
     ADAPTERS, ANDROID_COLLATIONS, APP_DIRS, APP_NAMES, CATEGORIES, CONVERSATION_TABLES,
     EXTRACTION_DIR, FINAL_ADAPTERS, FTS_SUFFIXES, LATITUDE, LOCATION_RELIABILITY, LONGITUDE,
     MAPS_CACHE_MAX_BYTES, MAPS_PACKAGE, MEDIA_JUNK, MESSAGE_TABLES, MESSENGERS, NOT_USER,
-    PROJECT_DIR, RESULTS_DIR, SQLITE_SIDECARS, TABLES, TECHNICAL_FILES, TECHNICAL_TABLES,
+    RESULTS_DIR, SQLITE_SIDECARS, TABLES, TECHNICAL_FILES, TECHNICAL_TABLES,
     TIME_WORDS, USER_STORAGE, VIEWS, VOICE_EXTENSIONS,
     OptionalTable,
 )
@@ -28,7 +33,8 @@ from file_artifacts import (
 )
 from geo import plausible_point, zone_reference
 from timeutil import to_utc, webkit_to_utc
-
+from transcription import run as transcribe
+from translation import TlumaczLLM, translate_table
 
 
 def text_or_bytes(raw):
@@ -120,7 +126,7 @@ class Collector:
                 shutil.copyfile(path, os.path.join(tmp, "pre.db"))
             try:
                 self.db.execute("ATTACH DATABASE ? AS src", (copy,))
-                tables = [r[0] for r in self.db.execute(
+                tables = [row[0] for row in self.db.execute(
                     "SELECT name FROM src.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
             except sqlite3.Error as error:
                 self.add_source(None, path, app, None, None, str(error))
@@ -194,7 +200,7 @@ class Collector:
 
 
 def table_kind(name, columns, time_column):
-    lower = {c.lower() for c in columns}
+    lower = {column.lower() for column in columns}
     if "fts" in name.lower() and name.lower().endswith(FTS_SUFFIXES):
         return "full-text index (FTS) – copy of text from another table, may contain deleted data"
     if len(lower) <= 3 and ({"key", "value"} <= lower or {"name", "value"} <= lower or {"key", "val"} <= lower):
@@ -205,8 +211,8 @@ def table_kind(name, columns, time_column):
 
 
 def strings_in_bytes(data, minimum=6, limit=10):
-    return [t.decode("utf-8", "replace")[:120]
-            for t in re.findall(rb"[\x20-\x7e\xc2-\xf4\x80-\xbf]{%d,}" % minimum, data)[:limit]]
+    return [text.decode("utf-8", "replace")[:120]
+            for text in re.findall(rb"[\x20-\x7e\xc2-\xf4\x80-\xbf]{%d,}" % minimum, data)[:limit]]
 
 
 def to_json_value(value):
@@ -223,12 +229,12 @@ def to_json_value(value):
 
 
 def record_json(record):
-    return json.dumps({k: to_json_value(v) for k, v in record.items()}, ensure_ascii=False, default=str)
+    return json.dumps({key: to_json_value(value) for key, value in record.items()}, ensure_ascii=False, default=str)
 
 
 def record_summary(record, limit=3):
-    texts = [v for v in record.values() if isinstance(v, str) and 2 < len(v) <= 150
-             and re.search(r"[^\W\d_]", v) and not TOKEN.fullmatch(v)]
+    texts = [value for value in record.values() if isinstance(value, str) and 2 < len(value) <= 150
+             and re.search(r"[^\W\d_]", value) and not TOKEN.fullmatch(value)]
     return " | ".join(texts[:limit]) or None
 
 
@@ -238,8 +244,8 @@ def number_key(text):
 
 
 def find_column(columns, patterns):
-    suffixes = tuple("_" + p for p in patterns)
-    return next((c for c in columns if c.lower() in patterns or c.lower().endswith(suffixes)), None)
+    suffixes = tuple("_" + pattern for pattern in patterns)
+    return next((column for column in columns if column.lower() in patterns or column.lower().endswith(suffixes)), None)
 
 
 def location_reliability(source, time_column):
@@ -247,7 +253,7 @@ def location_reliability(source, time_column):
         return "aktywność użytkownika"
     text = source or ""
     for tier, needles in LOCATION_RELIABILITY:
-        if any(n in text for n in needles):
+        if any(needle in text for needle in needles):
             return tier
     return "nieokreślona"
 
@@ -255,12 +261,12 @@ def location_reliability(source, time_column):
 def media_app(path, app):
     if app:
         return app
-    low = path.lower()
-    if "/dcim/camera" in low:
+    lowered_path = path.lower()
+    if "/dcim/camera" in lowered_path:
         return "Camera (DCIM)"
-    if "/screenshots" in low:
+    if "/screenshots" in lowered_path:
         return "Screenshots"
-    if "/dcim/" in low:
+    if "/dcim/" in lowered_path:
         return "Camera (DCIM)"
     return "other"
 
@@ -283,12 +289,12 @@ def exif_gps(path):
         return None, None, None
     out += [""] * (3 - len(out))
     try:
-        lat = float(out[0]) if out[0] else None
-        lon = float(out[1]) if out[1] else None
+        latitude = float(out[0]) if out[0] else None
+        longitude = float(out[1]) if out[1] else None
     except ValueError:
-        lat = lon = None
+        latitude = longitude = None
     taken = out[2].replace(":", "-", 2) if out[2] else None
-    return lat, lon, taken
+    return latitude, longitude, taken
 
 
 def audio_duration(path):
@@ -309,9 +315,9 @@ def is_user_media(path):
 def export_copy(path, folder, used):
     os.makedirs(folder, exist_ok=True)
     stem, ext = os.path.splitext(os.path.basename(path))
-    name, n = stem + ext, 2
+    name, number = stem + ext, 2
     while name in used:
-        name, n = f"{stem}_{n}{ext}", n + 1
+        name, number = f"{stem}_{number}{ext}", number + 1
     used.add(name)
     target = os.path.join(folder, name)
     shutil.copyfile(path, target)
@@ -323,13 +329,11 @@ def export_copy(path, folder, used):
 class Merger:
     def __init__(self, path, raw_path=None, export_dir=None):
         self.export_dir = export_dir
-        self.db, self.S = connect(path), "main"
+        self.db, self.source_schema = connect(path), "main"
         if raw_path:
             self.db.execute("ATTACH DATABASE ? AS raw", (raw_path,))
-            self.S = "raw"
+            self.source_schema = "raw"
         self.db.create_function("utc", 1, to_utc, deterministic=True)
-        # Chrome zapisuje czas jako mikrosekundy od 1601 roku (historia, wyszukiwania, pobrania,
-        # loginy, ciasteczka); utc() dawałoby daty z roku ~2395
         self.db.create_function("webkit_utc", 1, webkit_to_utc, deterministic=True)
         self.db.execute("CREATE INDEX IF NOT EXISTS files_path ON files (path)")
         for table, columns in TABLES.items():
@@ -379,17 +383,17 @@ class Merger:
                 columns = self.columns(copy)
                 for candidate in ("_id", "id"):
                     if candidate in columns and self.db.execute(
-                            f'SELECT COUNT(DISTINCT "{candidate}") = COUNT(*) FROM {self.S}."{copy}"').fetchone()[0]:
+                            f'SELECT COUNT(DISTINCT "{candidate}") = COUNT(*) FROM {self.source_schema}."{copy}"').fetchone()[0]:
                         choice = candidate
                         break
             self._record_ids[copy] = choice
         return self._record_ids[copy]
 
     def columns(self, copy):
-        return [r[1] for r in self.db.execute(f'PRAGMA {self.S}.table_info("{copy}")')]
+        return [row[1] for row in self.db.execute(f'PRAGMA {self.source_schema}.table_info("{copy}")')]
 
     def extraction_prefix(self):
-        paths = [r[0] for r in self.db.execute("SELECT path FROM files")]
+        paths = [row[0] for row in self.db.execute("SELECT path FROM files")]
         return os.path.commonpath(paths).rstrip("/") + "/" if paths else ""
 
     def one(self, sql, *params):
@@ -397,9 +401,9 @@ class Merger:
         return row[0] if row else None
 
     def copies(self, original_table, files):
-        return [(t, f, a) for t, f, a in self.db.execute(
+        return [(copy_table, db_file, app) for copy_table, db_file, app in self.db.execute(
             "SELECT copy_table, db_file, app FROM sources WHERE copy_table IS NOT NULL AND original_table = ?",
-            (original_table,)) if os.path.basename(f) in files]
+            (original_table,)) if os.path.basename(db_file) in files]
 
     def copy_from_file(self, db_file, table):
         name = table.table if isinstance(table, OptionalTable) else table
@@ -445,9 +449,9 @@ class Merger:
 
     def fill_app_names_and_media(self):
         for table in ("app_usage", "permission_access"):
-            n = self.db.execute(f"""UPDATE {table} SET app_name = a.name FROM installed_apps a
+            updated = self.db.execute(f"""UPDATE {table} SET app_name = a.name FROM installed_apps a
                                     WHERE a.package = {table}.package AND a.name IS NOT NULL""").rowcount
-            print(f"  {table + ' – app names':45} {n} records")
+            print(f"  {table + ' – app names':45} {updated} records")
         self.match_files("media", "device_path", "path_in_extraction")
 
     def collect_remaining(self):
@@ -459,11 +463,11 @@ class Merger:
                 skipped += records
                 continue
             source, columns = f"{os.path.basename(db_file)} / {original}", self.columns(copy)
-            key = next((c for c in columns if c.lower() in ("key", "name")), None)
-            for rid, *values in self.db.execute(f'SELECT {self.record_id(copy)}, * FROM {self.S}."{copy}"'):
-                record, artifact = dict(zip(columns, values)), f"{copy}:{rid}"
+            key = next((column for column in columns if column.lower() in ("key", "name")), None)
+            for record_id, *values in self.db.execute(f'SELECT {self.record_id(copy)}, * FROM {self.source_schema}."{copy}"'):
+                record, artifact = dict(zip(columns, values)), f"{copy}:{record_id}"
                 if kind.startswith("key-value"):
-                    rest = {k: to_json_value(v) for k, v in record.items() if k != key}
+                    rest = {column_name: to_json_value(value) for column_name, value in record.items() if column_name != key}
                     value = next(iter(rest.values())) if len(rest) == 1 else rest
                     if isinstance(value, dict):
                         value = json.dumps(value, ensure_ascii=False)
@@ -477,8 +481,8 @@ class Merger:
                 self.db.execute(f"INSERT INTO {table} VALUES ({', '.join('?' * len(row))})", row)
                 counts[table] += 1
         total = self.one("SELECT COALESCE(SUM(records), 0) FROM table_catalog")
-        for table, n in counts.items():
-            print(f"  {table:45} {n} records")
+        for table, count in counts.items():
+            print(f"  {table:45} {count} records")
         status = "OK" if total == sum(counts.values()) + skipped else "MISMATCH"
         print(f"  {'check: copied records = collected + FTS skipped':45} "
               f"{total} = {sum(counts.values())} + {skipped} -> {status}")
@@ -489,13 +493,13 @@ class Merger:
                 "WHERE copy_table IS NOT NULL").fetchall():
             columns = self.columns(copy)
             best, best_key = (None, 0, None, None), (False, 0)
-            for c in columns:
-                if any(w in c.lower() for w in TIME_WORDS):
-                    n, oldest, newest = self.db.execute(
-                        f'SELECT COUNT(utc("{c}")), MIN(utc("{c}")), MAX(utc("{c}")) FROM "{copy}"').fetchone()
-                    key = ("expir" not in c.lower(), n)
-                    if n and key > best_key:
-                        best, best_key = (c, n, oldest, newest), key
+            for column in columns:
+                if any(word in column.lower() for word in TIME_WORDS):
+                    count, oldest, newest = self.db.execute(
+                        f'SELECT COUNT(utc("{column}")), MIN(utc("{column}")), MAX(utc("{column}")) FROM "{copy}"').fetchone()
+                    key = ("expir" not in column.lower(), count)
+                    if count and key > best_key:
+                        best, best_key = (column, count, oldest, newest), key
             self.db.execute("INSERT INTO table_catalog VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
                 copy, app, db_file, original, records, ", ".join(columns),
                 table_kind(original, columns, best[0]), best[0], best[2], best[3],
@@ -508,8 +512,8 @@ class Merger:
     def installed_apps(self):
         for (path,) in self.db.execute("SELECT path FROM files WHERE path LIKE '%/system/packages.list'").fetchall():
             try:
-                with open(path, encoding="utf-8", errors="replace") as f:
-                    for fields in (line.split() for line in f):
+                with open(path, encoding="utf-8", errors="replace") as packages_file:
+                    for fields in (line.split() for line in packages_file):
                         if len(fields) >= 2:
                             self.db.execute("INSERT INTO installed_apps (package, uid, source_file) VALUES (?, ?, ?)",
                                             (fields[0], fields[1], path))
@@ -518,7 +522,7 @@ class Merger:
         print(f"  {'packages.list':45} {self.one('SELECT COUNT(*) FROM installed_apps')} apps")
 
     def find_messengers(self):
-        found = {p: "list" for p in MESSENGERS if self.one("SELECT 1 FROM files WHERE app = ?", p)}
+        found = {package: "list" for package in MESSENGERS if self.one("SELECT 1 FROM files WHERE app = ?", package)}
         tables = {}
         for app, table in self.db.execute("SELECT app, lower(original_table) FROM sources WHERE records > 0"):
             tables.setdefault(app, set()).add(table)
@@ -543,8 +547,8 @@ class Merger:
             if number_key(value):
                 names.setdefault(number_key(value), name)
         for table, column in (("messages", "contact"), ("calls", "number")):
-            updates = [(names[k], r) for r, v in self.db.execute(f"SELECT rowid, {column} FROM {table}").fetchall()
-                       if (k := number_key(v)) in names]
+            updates = [(names[key], row_id) for row_id, value in self.db.execute(f"SELECT rowid, {column} FROM {table}").fetchall()
+                       if (key := number_key(value)) in names]
             self.db.executemany(f"UPDATE {table} SET contact_name = ? WHERE rowid = ?", updates)
             print(f"  {table:45} {len(updates)} records with a contact name")
 
@@ -556,8 +560,8 @@ class Merger:
         for rowid, device_path in self.db.execute(
                 f"SELECT rowid, {column} FROM {table} WHERE {column} IS NOT NULL").fetchall():
             candidates = by_name.get(os.path.basename(device_path), [])
-            matches = ([c for c in candidates if c.endswith(device_path.lstrip("/"))]
-                       or [c for c in candidates if c.endswith("/" + "/".join(device_path.split("/")[-2:]))])
+            matches = ([candidate for candidate in candidates if candidate.endswith(device_path.lstrip("/"))]
+                       or [candidate for candidate in candidates if candidate.endswith("/" + "/".join(device_path.split("/")[-2:]))])
             if matches:
                 self.db.execute(f"UPDATE {table} SET {target} = ? WHERE rowid = ?", (matches[0], rowid))
             else:
@@ -568,20 +572,20 @@ class Merger:
         for (copy, app) in self.db.execute(
                 "SELECT copy_table, app FROM sources WHERE copy_table IS NOT NULL").fetchall():
             columns = self.columns(copy)
-            lat, lon = find_column(columns, LATITUDE), find_column(columns, LONGITUDE)
-            if not lat or not lon:
+            latitude, longitude = find_column(columns, LATITUDE), find_column(columns, LONGITUDE)
+            if not latitude or not longitude:
                 continue
-            time_col = next((c for c in columns if "time" in c.lower() or "date" in c.lower()), None)
-            divisor = 1e7 if lat.lower().endswith("e7") else 1e6 if lat.lower().endswith("e6") else 1
+            time_col = next((column for column in columns if "time" in column.lower() or "date" in column.lower()), None)
+            divisor = 1e7 if latitude.lower().endswith("e7") else 1e6 if latitude.lower().endswith("e6") else 1
             time_sql, rows = (f'"{time_col}"' if time_col else "NULL"), []
-            for rid, la, lo, t in self.db.execute(
-                    f'SELECT {self.record_id(copy)}, "{lat}", "{lon}", {time_sql} FROM "{copy}"'):
+            for record_id, latitude_value, longitude_value, time_value in self.db.execute(
+                    f'SELECT {self.record_id(copy)}, "{latitude}", "{longitude}", {time_sql} FROM "{copy}"'):
                 try:
-                    la, lo = float(la) / divisor, float(lo) / divisor
+                    latitude_value, longitude_value = float(latitude_value) / divisor, float(longitude_value) / divisor
                 except (TypeError, ValueError):
                     continue
-                if -90 <= la <= 90 and -180 <= lo <= 180 and (la, lo) != (0, 0):
-                    rows.append((to_utc(t), la, lo, app, time_col, None if t is None else str(t), f"{copy}:{rid}"))
+                if -90 <= latitude_value <= 90 and -180 <= longitude_value <= 180 and (latitude_value, longitude_value) != (0, 0):
+                    rows.append((to_utc(time_value), latitude_value, longitude_value, app, time_col, None if time_value is None else str(time_value), f"{copy}:{record_id}"))
             if rows:
                 self.db.executemany("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, "
                                     "raw_time, artifact) VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
@@ -598,8 +602,8 @@ class Merger:
                 "SELECT path, app FROM files WHERE app = ? AND path LIKE '%/files/%.cs'",
                 (MAPS_PACKAGE,)).fetchall():
             try:
-                with open(path, "rb") as f:
-                    points = maps_cache_points(f.read())
+                with open(path, "rb") as cache_file:
+                    points = maps_cache_points(cache_file.read())
             except OSError as error:
                 print(f"  {os.path.basename(path)[:45]:45} ERROR: {error}")
                 continue
@@ -608,14 +612,14 @@ class Merger:
                       else "Google Maps – passive assist (location used for nearby suggestions)"
                       if "/passive_assist/" in path else f"Google Maps – cache {name}")
             rows, seen = [], set()
-            for lat, lon, place, raw_time, offset in points:
-                key = (round(lat, 6), round(lon, 6), raw_time)
+            for latitude, longitude, place, raw_time, offset in points:
+                key = (round(latitude, 6), round(longitude, 6), raw_time)
                 if key in seen:
                     continue
                 seen.add(key)
                 if raw_time and to_utc(raw_time):
-                    timed_keys.add((round(lat, 5), round(lon, 5)))
-                rows.append((to_utc(raw_time), lat, lon, app, "cache entry timestamp" if raw_time else None,
+                    timed_keys.add((round(latitude, 5), round(longitude, 5)))
+                rows.append((to_utc(raw_time), latitude, longitude, app, "cache entry timestamp" if raw_time else None,
                              None if raw_time is None else str(raw_time), f"file:{path}@{offset}", place, source))
             self.db.executemany(insert, rows)
             if rows:
@@ -624,22 +628,22 @@ class Merger:
         places = {}
 
         def take(data, artifact_prefix):
-            for feature_id, lat, lon, place, offset in maps_storage_points(data):
-                if (round(lat, 5), round(lon, 5)) in timed_keys:
+            for feature_id, latitude, longitude, place, offset in maps_storage_points(data):
+                if (round(latitude, 5), round(longitude, 5)) in timed_keys:
                     continue
                 cur = places.get(feature_id)
                 if cur is None or (cur[2] is None and place):
-                    places[feature_id] = (lat, lon, place, f"{artifact_prefix}@{offset}")
+                    places[feature_id] = (latitude, longitude, place, f"{artifact_prefix}@{offset}")
 
         for (copy,) in self.db.execute(
                 "SELECT copy_table FROM sources WHERE copy_table IS NOT NULL AND app = ?",
                 (MAPS_PACKAGE,)).fetchall():
-            had = len(places)
-            for rid, *values in self.db.execute(f'SELECT {self.record_id(copy)}, * FROM {self.S}."{copy}"'):
-                for val in values:
-                    if isinstance(val, bytes) and len(val) > 32:
-                        take(val, f"{copy}:{rid}")
-            if len(places) > had:
+            places_before = len(places)
+            for record_id, *values in self.db.execute(f'SELECT {self.record_id(copy)}, * FROM {self.source_schema}."{copy}"'):
+                for value in values:
+                    if isinstance(value, bytes) and len(value) > 32:
+                        take(value, f"{copy}:{record_id}")
+            if len(places) > places_before:
                 self.mark_used(copy, "locations")
 
         for (path,) in self.db.execute(
@@ -647,15 +651,15 @@ class Merger:
                 "AND path NOT LIKE '%.cs' AND size BETWEEN 32 AND ?",
                 (MAPS_PACKAGE, MAPS_CACHE_MAX_BYTES)).fetchall():
             try:
-                with open(path, "rb") as f:
-                    take(f.read(), f"file:{path}")
+                with open(path, "rb") as cache_file:
+                    take(cache_file.read(), f"file:{path}")
             except OSError:
                 continue
 
         self.db.executemany(insert, [
-            (None, lat, lon, MAPS_PACKAGE, None, None, artifact, place,
+            (None, latitude, longitude, MAPS_PACKAGE, None, None, artifact, place,
              "Google Maps – place cache (places shown or opened in Maps, not proof of a visit)")
-            for lat, lon, place, artifact in places.values()])
+            for latitude, longitude, place, artifact in places.values()])
         if places:
             print(f"  {'Maps place caches (all)':45} {len(places)} records (unique places)")
 
@@ -665,10 +669,10 @@ class Merger:
         self._tz = timezone.utc
         for (path,) in self.db.execute("SELECT path FROM files WHERE path LIKE '%/property/persistent_properties'"):
             try:
-                with open(path, "rb") as f:
-                    m = re.search(rb"persist\.sys\.timezone[\x00-\x1f]{1,4}([A-Za-z_]+(?:/[A-Za-z_+\-]+)+)", f.read())
-                if m:
-                    self._tz = ZoneInfo(m.group(1).decode())
+                with open(path, "rb") as properties_file:
+                    match = re.search(rb"persist\.sys\.timezone[\x00-\x1f]{1,4}([A-Za-z_]+(?:/[A-Za-z_+\-]+)+)", properties_file.read())
+                if match:
+                    self._tz = ZoneInfo(match.group(1).decode())
                     break
             except (OSError, ZoneInfoNotFoundError):
                 continue
@@ -690,12 +694,12 @@ class Merger:
                 "SELECT copy_table, app FROM sources WHERE copy_table IS NOT NULL AND app = ?",
                 (MAPS_PACKAGE,)).fetchall():
             found = 0
-            for rid, *values in self.db.execute(f'SELECT {self.record_id(copy)}, * FROM {self.S}."{copy}"'):
+            for record_id, *values in self.db.execute(f'SELECT {self.record_id(copy)}, * FROM {self.source_schema}."{copy}"'):
                 for value in values:
                     if not isinstance(value, bytes):
                         continue
-                    for role, lat, lon, place, raw_time, mode, offset in maps_route_points(value):
-                        key = (role, round(lat, 6), round(lon, 6), raw_time)
+                    for role, latitude, longitude, place, raw_time, mode, offset in maps_route_points(value):
+                        key = (role, round(latitude, 6), round(longitude, 6), raw_time)
                         if key in seen:
                             continue
                         seen.add(key)
@@ -706,35 +710,35 @@ class Merger:
                                       "navigation, time not stored")
                         else:
                             source = f"Google Maps – route {role} (planned, not proof of a visit)"
-                        rows.append((to_utc(raw_time), lat, lon, app, "route request time" if raw_time else None,
-                                     None if raw_time is None else str(raw_time), f"{copy}:{rid}@{offset}",
+                        rows.append((to_utc(raw_time), latitude, longitude, app, "route request time" if raw_time else None,
+                                     None if raw_time is None else str(raw_time), f"{copy}:{record_id}@{offset}",
                                      place, source + travel))
                         found += 1
             if found:
                 self.mark_used(copy, "locations")
         self.db.executemany("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, raw_time, "
                             "artifact, place, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
-        devices = sum(1 for r in rows if "device position" in r[8])
+        devices = sum(1 for row in rows if "device position" in row[8])
         print(f"  {'route waypoints':45} {len(rows)} records ({devices} device positions, "
-              f"{sum(1 for r in rows if 'device position' in r[8] and r[0])} with time)")
+              f"{sum(1 for row in rows if 'device position' in row[8] and row[0])} with time)")
 
     def merge_media_gps(self):
         insert = ("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, raw_time, "
                   "artifact, place, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
         photos = self.db.execute("SELECT taken_utc, file_time_utc, app, name, latitude, longitude, artifact "
                                  "FROM photos WHERE has_gps = 1").fetchall()
-        for taken, file_time, app, name, lat, lon, artifact in photos:
-            self.db.execute(insert, (self.local_to_utc(taken) if taken else file_time, lat, lon, app,
+        for taken, file_time, app, name, latitude, longitude, artifact in photos:
+            self.db.execute(insert, (self.local_to_utc(taken) if taken else file_time, latitude, longitude, app,
                                      "EXIF DateTimeOriginal" if taken else "file modified", taken or file_time,
                                      artifact, name, "Photo EXIF GPS"))
         videos = 0
         for path, app in self.db.execute("SELECT path, app FROM files WHERE category = 'videos'").fetchall():
             if any(part in path.lower() for part in MEDIA_JUNK):
                 continue
-            lat, lon = video_gps(path)
-            if lat is None:
+            latitude, longitude = video_gps(path)
+            if latitude is None:
                 continue
-            self.db.execute(insert, (file_mtime_utc(path), lat, lon, APP_NAMES.get(app) or media_app(path, app),
+            self.db.execute(insert, (file_mtime_utc(path), latitude, longitude, APP_NAMES.get(app) or media_app(path, app),
                                      "file modified", None, "file:" + path, os.path.basename(path),
                                      "Video GPS (MP4 ©xyz atom)"))
             videos += 1
@@ -749,37 +753,26 @@ class Merger:
         print(f"  {'MediaStore entries with GPS':45} {media}")
 
     def merge_gps_hal_fix(self):
-        """Ostatni znany fix GPS z cache warstwy sprzetowej MediaTek (data/vendor/gps/mtkgps.dat):
-        fizyczna pozycja urzadzenia wyliczona przez chip, dekodowana przez mtk_last_fix(). Brak
-        wiarygodnego znacznika czasu w pliku, wiec time_utc pozostaje NULL; rekord zakotwiony
-        sciezka pliku i offsetem bajtowym.
-
-        mtk_last_fix() przeszukuje plik bajt po bajcie, wiec wiekszosc trafien to przypadkowe pary
-        liczb (np. "pozycje" w Zatoce Gwinejskiej). Zapisywane sa tylko trafienia w kraju urzadzenia
-        (strefa czasowa telefonu) albo blisko innej pozycji fizycznej / aktywnosci uzytkownika
-        (geo.plausible_point). Odrzucone zostaja w tabeli z wiarygodnoscia "szum dekodera"."""
         insert = ("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, raw_time, "
                   "artifact, place, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        tz = self.device_timezone()
-        reference = zone_reference(str(tz)) if tz is not timezone.utc else None
-        evidence = [(la, lo) for la, lo, src in self.db.execute(
+        zone = self.device_timezone()
+        reference = zone_reference(str(zone)) if zone is not timezone.utc else None
+        evidence = [(latitude, longitude) for latitude, longitude, source in self.db.execute(
             "SELECT latitude, longitude, source FROM locations WHERE latitude IS NOT NULL")
-            if location_reliability(src, None) in ("fizyczna", "aktywność użytkownika")]
+            if location_reliability(source, None) in ("fizyczna", "aktywność użytkownika")]
         kept, rejected = 0, []
         for (path,) in self.db.execute(
                 "SELECT path FROM files WHERE path LIKE '%/vendor/gps/mtkgps.dat'").fetchall():
-            for lat, lon, offset in mtk_last_fix(path):
-                plausible, why = plausible_point(lat, lon, reference, evidence)
-                # odrzucone tez sa zapisywane (do wgladu): "fałszywe trafienie dekodera" w zrodle daje
-                # w finalize_locations wiarygodnosc "szum dekodera", ktorej widoki nie pokazuja
+            for latitude, longitude, offset in mtk_last_fix(path):
+                plausible, why = plausible_point(latitude, longitude, reference, evidence)
                 self.db.execute(insert, (
-                    None, lat, lon, "system (GPS HAL)", None, None, f"file:{path}@{offset}",
+                    None, latitude, longitude, "system (GPS HAL)", None, None, f"file:{path}@{offset}",
                     "Ostatnia znana pozycja GPS (last known fix)" if plausible else "odrzucone trafienie dekodera",
                     "GPS HAL - MediaTek last known fix (data/vendor/gps/mtkgps.dat), bez znacznika czasu; " + why))
                 if plausible:
                     kept += 1
                 else:
-                    rejected.append((round(lat, 5), round(lon, 5), offset))
+                    rejected.append((round(latitude, 5), round(longitude, 5), offset))
         print(f"  {'GPS HAL last known fix':45} {kept}")
         if rejected:
             print(f"  {'GPS HAL – false hits (reliability: szum dekodera)':45} {len(rejected)} "
@@ -787,7 +780,7 @@ class Merger:
 
     def merge_device_state(self):
         insert = "INSERT INTO device_state VALUES (?, ?, ?, ?, ?)"
-        tz = self.device_timezone()
+        zone = self.device_timezone()
         previous, repeats = None, []
         for rowid, event in self.db.execute(
                 "SELECT rowid, event FROM device_state WHERE event IN ('charger connected', 'charger disconnected') "
@@ -799,9 +792,9 @@ class Merger:
         print(f"  {'charging state changes (repeats removed)':45} {repeats and len(repeats) or 0} removed")
         for (path,) in self.db.execute("SELECT path FROM files WHERE path LIKE '%/log/imscr/imscr.log%'").fetchall():
             try:
-                with open(path, encoding="utf-8", errors="replace") as f:
-                    text = f.read()
-                modified = datetime.fromtimestamp(os.path.getmtime(path), tz)
+                with open(path, encoding="utf-8", errors="replace") as log_file:
+                    text = log_file.read()
+                modified = datetime.fromtimestamp(os.path.getmtime(path), zone)
             except OSError as error:
                 print(f"  {os.path.basename(path):45} ERROR: {error}")
                 continue
@@ -812,14 +805,14 @@ class Merger:
         starts = []
         for (path,) in self.db.execute("SELECT path FROM files WHERE path LIKE '%/com.sec.imsservice/files/%.log'"):
             try:
-                with open(path, encoding="utf-8", errors="replace") as f:
-                    starts += service_start_times(f.read())
+                with open(path, encoding="utf-8", errors="replace") as log_file:
+                    starts += service_start_times(log_file.read())
             except OSError:
                 continue
         boots = cluster_times(starts)
-        self.db.executemany(insert, [(self.local_to_utc(t), "phone started",
+        self.db.executemany(insert, [(self.local_to_utc(boot_time), "phone started",
                                       "IMS service created (once per boot)", "imsservice logs (Samsung)",
-                                      "files:com.sec.imsservice/files/*.log") for t in boots])
+                                      "files:com.sec.imsservice/files/*.log") for boot_time in boots])
         print(f"  {'phone start-ups (imsservice logs)':45} {len(boots)}")
 
     def merge_photos_and_voices(self):
@@ -850,41 +843,33 @@ class Merger:
                     file_mtime_utc(path), source_app, name, path, size, audio_duration(path), exported,
                     "file:" + path))
             else:
-                lat, lon, taken = exif_gps(path) if source_app.startswith("Camera") else (None, None, None)
+                latitude, longitude, taken = exif_gps(path) if source_app.startswith("Camera") else (None, None, None)
                 self.db.execute("INSERT INTO photos VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
-                    file_mtime_utc(path), taken, source_app, name, path, size, lat, lon, int(lat is not None),
+                    file_mtime_utc(path), taken, source_app, name, path, size, latitude, longitude, int(latitude is not None),
                     exported, "file:" + path))
             counts["voices" if is_voice else "photos"] += 1
-        for label, n in counts.items():
-            print(f"  {label:45} {n}")
+        for label, count in counts.items():
+            print(f"  {label:45} {count}")
 
     def finalize_locations(self):
-        """Two passes over the finished `locations` table (run after all location sources,
-        including FINAL_ADAPTERS which sets WhatsApp shared-location time):
-          1. reliability - classify each row by evidential weight (location_reliability), so the
-             cache/suggestion noise can be filtered out while nothing is deleted;
-          2. locality - offline reverse geocoding (reverse_geocoder) to a nearest-town name, stored
-             as a DERIVED value, separate from `place` (which stays what the artifact itself holds)."""
         rows = self.db.execute("SELECT rowid, source, time_column FROM locations").fetchall()
         self.db.executemany("UPDATE locations SET reliability = ? WHERE rowid = ?",
-                            [(location_reliability(src, tcol), rid) for rid, src, tcol in rows])
+                            [(location_reliability(source, tcol), record_id) for record_id, source, tcol in rows])
         tiers = self.db.execute("SELECT reliability, COUNT(*) FROM locations GROUP BY reliability").fetchall()
-        for tier, n in sorted(tiers, key=lambda x: -x[1]):
-            print(f"  {tier or 'brak':45} {n}")
-        try:
-            rg = importlib.import_module("reverse_geocoder")
-        except ImportError:
+        for tier, count in sorted(tiers, key=lambda entry: -entry[1]):
+            print(f"  {tier or 'brak':45} {count}")
+        if reverse_geocoder is None:
             print("  reverse_geocoder not installed - locality skipped (pip install reverse_geocoder)")
             return
         coords = self.db.execute(
             "SELECT rowid, latitude, longitude FROM locations WHERE latitude IS NOT NULL").fetchall()
         if not coords:
             return
-        results = rg.search([(la, lo) for _, la, lo in coords], mode=1)
+        results = reverse_geocoder.search([(latitude, longitude) for _, latitude, longitude in coords], mode=1)
         updates = []
-        for (rid, _, _), r in zip(coords, results):
-            parts = [r.get("name"), r.get("admin2"), r.get("cc")]
-            updates.append((", ".join(p for p in parts if p), rid))
+        for (record_id, _, _), place in zip(coords, results):
+            parts = [place.get("name"), place.get("admin2"), place.get("cc")]
+            updates.append((", ".join(part for part in parts if part), record_id))
         self.db.executemany("UPDATE locations SET locality = ? WHERE rowid = ?", updates)
         print(f"  {'locality (offline reverse geocoding)':45} {len(updates)}")
 
@@ -915,7 +900,7 @@ class Merger:
 
 
 def extraction_name(path):
-    parts = [p for p in os.path.abspath(path).split(os.sep) if p]
+    parts = [part for part in os.path.abspath(path).split(os.sep) if part]
     while len(parts) > 1 and parts[-1].lower() in ("extracted", "extraction", "dump", "data", "fs", "filesystem"):
         parts.pop()
     return re.sub(r"[^\w\-.]", "_", parts[-1]) if parts else "extraction"
@@ -947,11 +932,9 @@ def main():
         parser.error(f"extraction folder not found: {args.extraction}")
     run_dir, path = extract(args.extraction, args.results, args.no_media)
     if args.transcribe:
-        from transcription import run as transcribe
         print("\nTranscription (Whisper):")
         transcribe(path)
     if args.translate:
-        from translation import TlumaczLLM, translate_table
         print("\nTranslation (Bielik via Ollama):")
         translator = TlumaczLLM()
         database_connection = sqlite3.connect(path)

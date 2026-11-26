@@ -1,22 +1,24 @@
 import argparse
+import gc
 import os
 import shutil
 import sqlite3
 from datetime import datetime
+
+import torch
+
 from adapters import EXTRACTION_DIR, OLLAMA_NUM_GPU, OLLAMA_WORKERS, RESULTS_DIR
+from agents import run_agents
+from collect_extracted_data import extract
+from images import run as analyze_images
+from transcription import run as transcribe
+from translation import TlumaczLLM, translate_table
 
 
 def free_gpu():
-    """Zwalnia pamięć GPU po modelach PyTorcha (BLIP, YOLO, Whisper) w tym procesie, żeby Ollama
-    mogła załadować cały model językowy do VRAM w kolejnych krokach."""
-    import gc
     gc.collect()
-    try:
-        import torch
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    except ImportError:
-        pass
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def existing_database(path):
@@ -88,27 +90,23 @@ def main():
         if not os.path.isdir(extraction):
             parser.error(f"folder ekstrakcji nie istnieje: {extraction}")
         print("[1/5] Ekstrakcja danych")
-        from collect_extracted_data import extract
         run_dir, database_path = extract(extraction, args.results, args.no_media)
         print(f"  wynik: {database_path}")
         print(f"  katalog: {run_dir}")
 
     if not args.skip_images:
         print("\n[2/5] Analiza obrazów")
-        from images import run as analyze_images
         analyze_images(database_path)
         free_gpu()
 
     if not args.skip_transcription:
         print("\n[3/5] Transkrypcja nagrań Whisper")
-        from transcription import run as transcribe
         transcribe(database_path)
     free_gpu()
     num_gpu = None if args.num_gpu.lower() == "auto" else int(args.num_gpu)
 
     if not args.skip_translation:
         print("\n[4/5] Tłumaczenie Bielikiem")
-        from translation import TlumaczLLM, translate_table
         translator = TlumaczLLM(args.model, args.ollama, num_gpu=num_gpu)
         connection = sqlite3.connect(database_path)
         for table, column in (
@@ -122,8 +120,7 @@ def main():
 
     if not args.skip_agents:
         print("\n[5/5] Agenci LLM (wyszukiwanie danych i odrzucanie szumu)")
-        from agents import run_agents
-        run_agents(database_path, [n.strip() for n in args.agents.split(",") if n.strip()],
+        run_agents(database_path, [name.strip() for name in args.agents.split(",") if name.strip()],
                    args.model, args.ollama, num_gpu=num_gpu, workers=args.workers)
 
     print(f"\nZakończono. Wynik SQLite: {database_path}")

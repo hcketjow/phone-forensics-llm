@@ -1,24 +1,21 @@
-"""Wspólne funkcje geograficzne: odległość, strefa czasowa telefonu i ocena, czy punkt z dekodera
-przeszukującego plik "na ślepo" (np. chip GPS MediaTek) jest prawdziwą pozycją, czy przypadkową
-parą liczb wyglądającą jak współrzędne."""
 import math
+import os
 import re
 
 ZONE_TABLES = ("/usr/share/zoneinfo/zone1970.tab", "/usr/share/zoneinfo/zone.tab")
-HOME_RADIUS_KM = 500       # promień wokół punktu odniesienia strefy czasowej urządzenia (cały kraj)
-EVIDENCE_RADIUS_KM = 50    # promień wokół innych pozycji z telefonu
+HOME_RADIUS_KM = 500
+EVIDENCE_RADIUS_KM = 50
 TIMEZONE_PROPERTY = re.compile(rb"persist\.sys\.timezone[\x00-\x1f]{1,4}([A-Za-z_]+(?:/[A-Za-z_+\-]+)+)")
 
 
 def haversine_km(lat1, lon1, lat2, lon2):
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    a = (math.sin((p2 - p1) / 2) ** 2
-         + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2)
-    return 6371 * 2 * math.asin(math.sqrt(a))
+    first_latitude, second_latitude = math.radians(lat1), math.radians(lat2)
+    haversine_term = (math.sin((second_latitude - first_latitude) / 2) ** 2
+         + math.cos(first_latitude) * math.cos(second_latitude) * math.sin(math.radians(lon2 - lon1) / 2) ** 2)
+    return 6371 * 2 * math.asin(math.sqrt(haversine_term))
 
 
 def iso6709(text):
-    """'+5215+02100' -> (52.25, 21.0); obsługuje też zapis z sekundami (+DDMMSS+DDDMMSS)."""
     match = re.fullmatch(r"([+-]\d{4,6})([+-]\d{5,7})", text)
     if not match:
         return None
@@ -33,14 +30,12 @@ def iso6709(text):
 
 
 def zone_reference(zone):
-    """Kraj i współrzędne punktu odniesienia strefy z systemowej tabeli stref
-    (np. Europe/Warsaw -> PL, Warszawa). None, gdy strefy nie ma w tabeli."""
     if not zone:
         return None
     for table in ZONE_TABLES:
         try:
-            with open(table, encoding="utf-8") as f:
-                for line in f:
+            with open(table, encoding="utf-8") as zone_file:
+                for line in zone_file:
                     fields = line.rstrip("\n").split("\t")
                     if not line.startswith("#") and len(fields) >= 3 and fields[2] == zone:
                         point = iso6709(fields[1])
@@ -52,12 +47,13 @@ def zone_reference(zone):
 
 
 def device_zone(db):
-    """Strefa czasowa telefonu (persist.sys.timezone z persistent_properties, ścieżka z tabeli files)
-    wraz z punktem odniesienia z tabeli stref."""
+    project = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     for (path,) in db.execute("SELECT path FROM files WHERE path LIKE '%/property/persistent_properties'"):
+        if not os.path.isabs(path) and not os.path.exists(path):
+            path = os.path.join(project, path)
         try:
-            with open(path, "rb") as f:
-                match = TIMEZONE_PROPERTY.search(f.read())
+            with open(path, "rb") as properties_file:
+                match = TIMEZONE_PROPERTY.search(properties_file.read())
         except OSError:
             continue
         if match:
@@ -65,11 +61,9 @@ def device_zone(db):
     return None
 
 
-def plausible_point(lat, lon, reference, evidence):
-    """Czy trafienie dekodera "na ślepo" jest wiarygodne: leży w kraju urządzenia (do HOME_RADIUS_KM od
-    punktu strefy czasowej) albo blisko innej pozycji z telefonu. Zwraca (bool, uzasadnienie)."""
-    home = reference is not None and haversine_km(lat, lon, reference["lat"], reference["lon"]) <= HOME_RADIUS_KM
-    near = any(haversine_km(lat, lon, e_lat, e_lon) <= EVIDENCE_RADIUS_KM for e_lat, e_lon in evidence)
+def plausible_point(latitude, longitude, reference, evidence):
+    home = reference is not None and haversine_km(latitude, longitude, reference["lat"], reference["lon"]) <= HOME_RADIUS_KM
+    near = any(haversine_km(latitude, longitude, e_lat, e_lon) <= EVIDENCE_RADIUS_KM for e_lat, e_lon in evidence)
     if home or near:
         reasons = []
         if home:

@@ -3,20 +3,20 @@ import glob
 import os
 import re
 import sqlite3
-import requests
 
-from ollama_env import request_ctx
+import requests
 
 from adapters import (
     BIELIK_MODEL, EXTRACTION_DIR, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, RESULTS_DIR,
 )
+from ollama_env import request_ctx
 
 
 class TlumaczLLM:
     def __init__(self, model_name: str = BIELIK_MODEL, endpoint: str = "http://127.0.0.1:11434",
                  timeout: int = 600, retries: int = 3, num_gpu=OLLAMA_NUM_GPU):
         self.model_name = model_name
-        self.num_gpu = num_gpu  # warstwy na GPU; None = Ollama decyduje sama
+        self.num_gpu = num_gpu
         self.endpoint = endpoint.rstrip("/")
         self.timeout = timeout
         self.retries = retries
@@ -24,7 +24,6 @@ class TlumaczLLM:
 
     @staticmethod
     def max_tokens(text: str) -> int:
-        # ok. 1 token na 3 znaki tekstu, x3 zapasu, minimum 256
         return max(256, len(text))
 
     def tlumacz(self, text: str) -> str:
@@ -44,8 +43,6 @@ class TlumaczLLM:
                         "model": self.model_name,
                         "messages": [{"role": "user", "content": prompt}],
                         "stream": False,
-                        # num_predict: bez limitu model potrafił zapętlić się i generować do timeoutu
-                        # (10 min). Limit z zapasem: tłumaczenie ma podobną liczbę tokenów co oryginał.
                         "options": {"temperature": 0.1 if attempt == 1 else 0.3, "num_ctx": request_ctx(OLLAMA_NUM_CTX),
                                     "num_predict": self.max_tokens(text), "repeat_penalty": 1.1,
                                     **({"num_gpu": self.num_gpu} if self.num_gpu is not None else {})},

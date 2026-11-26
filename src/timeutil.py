@@ -27,12 +27,10 @@ def to_utc(value):
     return result.strftime("%Y-%m-%d %H:%M:%S")
 
 
-WEBKIT_EPOCH_OFFSET_S = 11644473600  # sekundy między 1601-01-01 a 1970-01-01
+WEBKIT_EPOCH_OFFSET_S = 11644473600
 
 
 def webkit_to_utc(value):
-    """Czas Chrome/Chromium (WebKit): mikrosekundy od 1601-01-01 UTC. Zwykłe to_utc traktuje go
-    jak czas Unixa i daje daty z roku ~2395. Zero oznacza w Chrome brak wartości."""
     if value in (None, "", 0, "0"):
         return None
     try:

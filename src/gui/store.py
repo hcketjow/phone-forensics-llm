@@ -1,5 +1,3 @@
-"""Magazyn spraw GUI (data/app/cases.db): sprawy, telefony w sprawie i historia rozmowy z Bielikiem.
-Same dane z telefonów zostają w bazach data.db tworzonych przez pipeline – tu są tylko odnośniki."""
 import os
 import sqlite3
 from datetime import datetime
@@ -43,7 +41,7 @@ def connect():
 
 def rows(query, *params):
     with connect() as db:
-        return [dict(r) for r in db.execute(query, params)]
+        return [dict(row) for row in db.execute(query, params)]
 
 
 def one(query, *params):
@@ -57,12 +55,9 @@ def execute(query, *params):
 
 
 def mark_interrupted():
-    """Po restarcie serwera przerwane przetwarzanie nie wróci samo – oznaczamy je jako przerwane."""
     execute("UPDATE phones SET status = 'przerwane', error = 'serwer został zamknięty w trakcie przetwarzania' "
             "WHERE status IN ('przetwarzanie', 'w kolejce')")
 
-
-# --- sprawy
 
 def list_cases():
     return rows("""SELECT c.*, COUNT(p.id) AS phones FROM cases c LEFT JOIN phones p ON p.case_id = c.id
@@ -82,7 +77,6 @@ def update_case(case_id, name=None, description=None):
 
 
 def delete_case(case_id):
-    """Usuwa sprawę z GUI. Bazy data.db i skopiowane ekstrakcje zostają na dysku."""
     execute("DELETE FROM cases WHERE id = ?", case_id)
 
 
@@ -93,8 +87,6 @@ def get_case(case_id):
         case["relations"] = RELATIONS
     return case
 
-
-# --- telefony
 
 def list_phones(case_id):
     phones = rows("SELECT * FROM phones WHERE case_id = ? ORDER BY id", case_id)
@@ -129,8 +121,6 @@ def update_phone(phone_id, **fields):
 def delete_phone(phone_id):
     execute("DELETE FROM phones WHERE id = ?", phone_id)
 
-
-# --- rozmowa
 
 def chat_history(case_id):
     return rows("SELECT role, content, created_at FROM chat WHERE case_id = ? ORDER BY id", case_id)

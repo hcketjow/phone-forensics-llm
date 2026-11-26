@@ -4,6 +4,8 @@ import re
 import struct
 from datetime import datetime, timezone
 
+from PIL import Image
+
 from adapters import (
     FEATURE_ID,
     IMS_KEEP,
@@ -13,9 +15,8 @@ from adapters import (
     JAVA_STREAM,
     LATLNG_WINDOW,
     MAPS_CS_HEADER,
-    MAPS_PACKAGE,
     MY_LOCATION,
-    RAT,
+    RADIO_TECHNOLOGIES,
     RAW_LATLNG,
     ROUTE_HEADER_BYTES,
     ROUTE_TIME_MS,
@@ -24,59 +25,58 @@ from adapters import (
     TRAVEL_MODES,
     VIDEO_GPS_MAX_BYTES,
 )
-from PIL import Image
 
 
 def to_utc(value):
     try:
-        v = float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return None
-    for low, high, seconds in ((1e16, 2e16, v / 1e6 - 11644473600), (1e15, 2e15, v / 1e6),
-                               (1e12, 2e12, v / 1e3), (1e9, 2e9, v)):
-        if low <= v < high:
+    for lower_bound, upper_bound, seconds in ((1e16, 2e16, number / 1e6 - 11644473600), (1e15, 2e15, number / 1e6),
+                               (1e12, 2e12, number / 1e3), (1e9, 2e9, number)):
+        if lower_bound <= number < upper_bound:
             return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     return None
 
 
-def pb_varint(data, i):
+def pb_varint(data, cursor):
     result = shift = 0
     while True:
-        byte = data[i]
-        i += 1
+        byte = data[cursor]
+        cursor += 1
         result |= (byte & 0x7F) << shift
         shift += 7
         if not byte & 0x80:
-            return result, i
+            return result, cursor
         if shift > 63:
             raise ValueError("varint too long")
 
 
 def pb_message(data, base=0, depth=0):
-    fields, i = [], 0
-    while i < len(data):
-        offset = base + i
-        key, i = pb_varint(data, i)
+    fields, cursor = [], 0
+    while cursor < len(data):
+        offset = base + cursor
+        key, cursor = pb_varint(data, cursor)
         number, wire = key >> 3, key & 7
         if number == 0:
             raise ValueError("field 0")
         if wire == 0:
-            value, i = pb_varint(data, i)
+            value, cursor = pb_varint(data, cursor)
             fields.append((number, "v", value, offset))
         elif wire in (1, 5):
             size = 8 if wire == 1 else 4
-            if i + size > len(data):
+            if cursor + size > len(data):
                 raise ValueError("truncated")
-            raw = data[i:i + size]
+            raw = data[cursor:cursor + size]
             value = struct.unpack("<d", raw)[0] if wire == 1 else raw
             fields.append((number, "d" if wire == 1 else "f", value, offset))
-            i += size
+            cursor += size
         elif wire == 2:
-            size, i = pb_varint(data, i)
-            if i + size > len(data):
+            size, cursor = pb_varint(data, cursor)
+            if cursor + size > len(data):
                 raise ValueError("truncated")
-            chunk, start = data[i:i + size], base + i
-            i += size
+            chunk, start = data[cursor:cursor + size], base + cursor
+            cursor += size
             fields.append(pb_length_delimited(number, chunk, start, depth, offset))
         else:
             raise ValueError("unsupported wire type")
@@ -101,22 +101,22 @@ def pb_text(chunk):
     return text if text and text.isprintable() else None
 
 
-def valid_point(lat, lon):
-    return (-90 <= lat <= 90 and -180 <= lon <= 180 and (lat, lon) != (0, 0)
-            and not (lat.is_integer() and lon.is_integer()))
+def valid_point(latitude, longitude):
+    return (-90 <= latitude <= 90 and -180 <= longitude <= 180 and (latitude, longitude) != (0, 0)
+            and not (latitude.is_integer() and longitude.is_integer()))
 
 
 def pb_latlng(fields):
-    doubles = {n: v for n, k, v, _ in fields if k == "d"}
-    lat, lon = doubles.get(3), doubles.get(4, doubles.get(2))
-    return (lat, lon) if lat is not None and lon is not None and valid_point(lat, lon) else None
+    doubles = {field_number: value for field_number, kind, value, _ in fields if kind == "d"}
+    latitude, longitude = doubles.get(3), doubles.get(4, doubles.get(2))
+    return (latitude, longitude) if latitude is not None and longitude is not None and valid_point(latitude, longitude) else None
 
 
 def place_text(strings):
-    texts = [s for s in dict.fromkeys(strings) if not FEATURE_ID.fullmatch(s.encode())
-             and 2 < len(s) <= 150 and re.search(r"[^\W\d_]", s) and not TOKEN.fullmatch(s)
-             and "://" not in s and "/" not in s.split(" ")[0]]
-    texts = [t for t in texts if not any(t != other and t in other for other in texts)]
+    texts = [string for string in dict.fromkeys(strings) if not FEATURE_ID.fullmatch(string.encode())
+             and 2 < len(string) <= 150 and re.search(r"[^\W\d_]", string) and not TOKEN.fullmatch(string)
+             and "://" not in string and "/" not in string.split(" ")[0]]
+    texts = [text for text in texts if not any(text != other and text in other for other in texts)]
     return "; ".join(texts) or None
 
 
@@ -128,14 +128,14 @@ def maps_cache_points(data):
     points = []
 
     def walk(fields, ancestors):
-        children = [(v, o) for _, k, v, o in fields if k == "m"]
-        corners = [c for c, _ in children if pb_latlng(c)]
+        children = [(value, offset) for _, kind, value, offset in fields if kind == "m"]
+        corners = [child for child, _ in children if pb_latlng(child)]
         for child, offset in children:
             point = pb_latlng(child)
             if point and len(corners) < 2:
-                strings = [v for _, k, v, _ in fields if k == "s"]
-                raw_time = next((v for level in [fields] + ancestors[::-1]
-                                 for _, k, v, _ in level if k == "v" and to_utc(v)), None)
+                strings = [value for _, kind, value, _ in fields if kind == "s"]
+                raw_time = next((value for level in [fields] + ancestors[::-1]
+                                 for _, kind, value, _ in level if kind == "v" and to_utc(value)), None)
                 points.append((*point, place_text(strings), raw_time, offset))
             elif not point:
                 walk(child, ancestors + [fields])
@@ -145,20 +145,20 @@ def maps_cache_points(data):
 
 
 def texts_after(data, position, limit=3):
-    found, i = [], position
+    found, cursor = [], position
     while len(found) < limit:
         try:
-            key, i = pb_varint(data, i)
+            key, cursor = pb_varint(data, cursor)
             if key & 7 != 2:
                 break
-            size, i = pb_varint(data, i)
+            size, cursor = pb_varint(data, cursor)
         except IndexError:
             break
-        text = pb_text(data[i:i + size])
+        text = pb_text(data[cursor:cursor + size])
         if text is None:
             break
         found.append(text)
-        i += size
+        cursor += size
     return found
 
 
@@ -179,26 +179,26 @@ def maps_storage_points(data):
         if start == 0 or data[start - 1] != end - start:
             continue
         best = None
-        for m in RAW_LATLNG.finditer(data, max(0, start - LATLNG_WINDOW), min(len(data), end + LATLNG_WINDOW)):
-            lat_raw, lon_raw = (m.group(1), m.group(2)) if m.group(1) is not None else (m.group(4), m.group(3))
-            lat, lon = struct.unpack("<d", lat_raw)[0], struct.unpack("<d", lon_raw)[0]
-            distance = start - m.end() if m.end() <= start else m.start() - end
-            if valid_point(lat, lon) and distance >= 0 and (best is None or distance < best[0]):
-                best = (distance, lat, lon, m.start())
+        for coordinate_match in RAW_LATLNG.finditer(data, max(0, start - LATLNG_WINDOW), min(len(data), end + LATLNG_WINDOW)):
+            lat_raw, lon_raw = (coordinate_match.group(1), coordinate_match.group(2)) if coordinate_match.group(1) is not None else (coordinate_match.group(4), coordinate_match.group(3))
+            latitude, longitude = struct.unpack("<d", lat_raw)[0], struct.unpack("<d", lon_raw)[0]
+            distance = start - coordinate_match.end() if coordinate_match.end() <= start else coordinate_match.start() - end
+            if valid_point(latitude, longitude) and distance >= 0 and (best is None or distance < best[0]):
+                best = (distance, latitude, longitude, coordinate_match.start())
         if not best:
             continue
         strings = texts_after(data, end)
         if not place_text(strings):
-            strings = [s for s in [text_before(data, best[3] - 2)] if s]
+            strings = [text for text in [text_before(data, best[3] - 2)] if text]
         places.append((match.group().decode(), best[1], best[2], place_text(strings), start))
     return places
 
 
 def java_strings(data, start, end):
     found = []
-    for m in JAVA_STRING.finditer(data, max(0, start), min(len(data), end)):
-        size = m.group(1)[0]
-        text = pb_text(data[m.end():m.end() + size])
+    for match in JAVA_STRING.finditer(data, max(0, start), min(len(data), end)):
+        size = match.group(1)[0]
+        text = pb_text(data[match.end():match.end() + size])
         if (text and size >= 3 and re.search(r"[^\W\d_]", text) and not text.startswith(("L", "[", "java"))
                 and not re.fullmatch(r"[A-Z0-9_]+", text) and not TOKEN.fullmatch(text)):
             found.append(text)
@@ -210,36 +210,36 @@ def maps_route_points(data):
         return []
     head = data[:ROUTE_HEADER_BYTES]
     raw_time = None
-    xp = head.find(b"xp")
-    if xp > 0 and len(head) >= xp + 18:
-        for value in struct.unpack(">qq", head[xp + 2:xp + 18]):
+    marker = head.find(b"xp")
+    if marker > 0 and len(head) >= marker + 18:
+        for value in struct.unpack(">qq", head[marker + 2:marker + 18]):
             if ROUTE_TIME_MS[0] <= value <= ROUTE_TIME_MS[1]:
                 raw_time = value
                 break
     mode = re.search(rb"xpt\x00.([A-Z_]{3,20})", head, re.S)
     mode = mode.group(1).decode() if mode and mode.group(1).decode() in TRAVEL_MODES else None
-    waypoints, i = [], 0
-    while i <= len(head) - 16:
-        lat, lon = struct.unpack_from(">dd", head, i)
-        names = (java_strings(head, i + 16, i + 56)
-                 if valid_point(lat, lon) and abs(lat) > 0.01 and abs(lon) > 0.01 else [])
+    waypoints, cursor = [], 0
+    while cursor <= len(head) - 16:
+        latitude, longitude = struct.unpack_from(">dd", head, cursor)
+        names = (java_strings(head, cursor + 16, cursor + 56)
+                 if valid_point(latitude, longitude) and abs(latitude) > 0.01 and abs(longitude) > 0.01 else [])
         if names:
             name = names[0]
-            labels = java_strings(head, i - 160, i)
+            labels = java_strings(head, cursor - 160, cursor)
             label = labels[-1] if labels else None
-            is_me = MY_LOCATION in head[max(0, i - 80):i]
+            is_me = MY_LOCATION in head[max(0, cursor - 80):cursor]
             place = (name if is_me or not label else label if name in label else f"{label}; {name}")
-            waypoints.append([lat, lon, place, is_me, i])
-            i += 16
+            waypoints.append([latitude, longitude, place, is_me, cursor])
+            cursor += 16
         else:
-            i += 1
+            cursor += 1
     if not waypoints:
         return []
     rows = []
-    for n, (lat, lon, place, is_me, offset) in enumerate(waypoints):
-        role = ("device position" if is_me else "origin" if n == 0 and len(waypoints) > 1
-                else "destination" if n == len(waypoints) - 1 else "waypoint")
-        rows.append((role, lat, lon, place, raw_time, mode, offset))
+    for index, (latitude, longitude, place, is_me, offset) in enumerate(waypoints):
+        role = ("device position" if is_me else "origin" if index == 0 and len(waypoints) > 1
+                else "destination" if index == len(waypoints) - 1 else "waypoint")
+        rows.append((role, latitude, longitude, place, raw_time, mode, offset))
     return rows
 
 
@@ -251,10 +251,10 @@ def ims_log_events(text, last_year, last_month):
             events.append((run[0], "network registered (last refresh)", run[2], run[3]))
 
     for number, line in enumerate(text.splitlines(), 1):
-        m = IMS_LINE.match(line.strip())
-        if not m:
+        match = IMS_LINE.match(line.strip())
+        if not match:
             continue
-        month, day, clock, code, body = m.groups()
+        month, day, clock, code, body = match.groups()
         year = last_year - 1 if int(month) > last_month else last_year
         when = f"{year}-{month}-{day} {clock}"
         if code.startswith("5"):
@@ -270,8 +270,8 @@ def ims_log_events(text, last_year, last_month):
         if kind == "network registered":
             parts = details.split(":")
             operator = parts[2] if len(parts) > 2 else ""
-            rat = RAT.get(parts[1], "rat " + parts[1]) if len(parts) > 1 else ""
-            details = f"{operator} {rat}".strip()
+            radio_technology = RADIO_TECHNOLOGIES.get(parts[1], "rat " + parts[1]) if len(parts) > 1 else ""
+            details = f"{operator} {radio_technology}".strip()
             if run and run[2] == details:
                 run = (when, kind, details, number, run[4] + 1)
                 continue
@@ -290,75 +290,75 @@ def ims_log_events(text, last_year, last_month):
 def service_start_times(text):
     out = []
     for line in text.splitlines():
-        m = SERVICE_START.match(line.strip())
-        if m:
-            month, day, year, clock = m.groups()
+        match = SERVICE_START.match(line.strip())
+        if match:
+            month, day, year, clock = match.groups()
             out.append(datetime.strptime(f"{year}-{month}-{day} {clock}", "%Y-%m-%d %H:%M:%S"))
     return out
 
 
 def cluster_times(times, gap_s=120):
     starts = []
-    for t in sorted(set(times)):
-        if not starts or (t - starts[-1][1]).total_seconds() > gap_s:
-            starts.append([t, t])
+    for timestamp in sorted(set(times)):
+        if not starts or (timestamp - starts[-1][1]).total_seconds() > gap_s:
+            starts.append([timestamp, timestamp])
         else:
-            starts[-1][1] = t
-    return [s for s, _ in starts]
+            starts[-1][1] = timestamp
+    return [start for start, _ in starts]
 
 
 def video_gps(path):
     try:
-        with open(path, "rb") as f:
-            if os.fstat(f.fileno()).st_size > VIDEO_GPS_MAX_BYTES:
+        with open(path, "rb") as video_file:
+            if os.fstat(video_file.fileno()).st_size > VIDEO_GPS_MAX_BYTES:
                 return None, None
-            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                m = ISO6709.search(data)
+            with mmap.mmap(video_file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                match = ISO6709.search(data)
     except (OSError, ValueError):
         return None, None
-    if not m:
+    if not match:
         return None, None
-    lat, lon = float(m.group(1)), float(m.group(2))
-    return (lat, lon) if valid_point(lat, lon) else (None, None)
+    latitude, longitude = float(match.group(1)), float(match.group(2))
+    return (latitude, longitude) if valid_point(latitude, longitude) else (None, None)
 
 
 def image_gps(path):
     try:
         with Image.open(path) as image:
             exif = image.getexif()
-            gps = exif.get_ifd(0x8825)
+            gps_info = exif.get_ifd(0x8825)
             taken = exif.get_ifd(0x8769).get(36867) or exif.get(306)
     except Exception:
         return None, None, None
     taken = str(taken).replace(":", "-", 2) if taken else None
 
-    def degrees(value, ref):
-        d = float(value[0]) + float(value[1]) / 60 + float(value[2]) / 3600
-        return -d if ref in ("S", "W") else d
+    def degrees(value, hemisphere):
+        decimal = float(value[0]) + float(value[1]) / 60 + float(value[2]) / 3600
+        return -decimal if hemisphere in ("S", "W") else decimal
     try:
-        lat, lon = degrees(gps[2], gps.get(1, "N")), degrees(gps[4], gps.get(3, "E"))
+        latitude, longitude = degrees(gps_info[2], gps_info.get(1, "N")), degrees(gps_info[4], gps_info.get(3, "E"))
     except (KeyError, TypeError, ValueError, ZeroDivisionError, IndexError):
         return None, None, taken
-    return (lat, lon, taken) if valid_point(lat, lon) else (None, None, taken)
+    return (latitude, longitude, taken) if valid_point(latitude, longitude) else (None, None, taken)
 
 
 def mtk_last_fix(path):
     try:
-        with open(path, "rb") as f:
-            data = f.read()
+        with open(path, "rb") as fix_file:
+            data = fix_file.read()
     except OSError:
         return []
     out, seen = [], set()
-    for i in range(len(data) - 16):
+    for offset in range(len(data) - 16):
         try:
-            lat = struct.unpack_from("<d", data, i)[0]
-            lon = struct.unpack_from("<d", data, i + 8)[0]
+            latitude = struct.unpack_from("<d", data, offset)[0]
+            longitude = struct.unpack_from("<d", data, offset + 8)[0]
         except struct.error:
             continue
-        if (valid_point(lat, lon) and abs(lat) > 0.5 and abs(lon) > 0.5
-                and not lat.is_integer() and not lon.is_integer()):
-            key = (round(lat, 5), round(lon, 5))
+        if (valid_point(latitude, longitude) and abs(latitude) > 0.5 and abs(longitude) > 0.5
+                and not latitude.is_integer() and not longitude.is_integer()):
+            key = (round(latitude, 5), round(longitude, 5))
             if key not in seen:
                 seen.add(key)
-                out.append((lat, lon, i))
+                out.append((latitude, longitude, offset))
     return out

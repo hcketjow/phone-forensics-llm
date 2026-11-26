@@ -1,3 +1,4 @@
+import offline_mode
 import argparse
 import glob
 import math
@@ -5,12 +6,14 @@ import os
 import re
 import sqlite3
 import subprocess
+
+import numpy
+import torch
+from faster_whisper import WhisperModel
+
 from adapters import (
     CONFIDENCE_MIN, EXTRACTION_DIR, NO_SPEECH_MAX, RESULTS_DIR, TRANSCRIPTIONS, WHISPER_MODEL,
 )
-import numpy as np
-import torch
-from faster_whisper import WhisperModel
 
 
 def newest_db(results_dir, extraction_dir=None):
@@ -31,7 +34,7 @@ def load_model():
     cuda = torch.cuda.is_available()
     device, compute = ("cuda", "float16") if cuda else ("cpu", "int8")
     print(f"Whisper: model={WHISPER_MODEL} device={device} compute={compute}")
-    return WhisperModel(WHISPER_MODEL, device=device, compute_type=compute)
+    return WhisperModel(WHISPER_MODEL, device=device, compute_type=compute, local_files_only=offline_mode.LOCAL_FILES_ONLY)
 
 
 def decode_audio_array(audio_path, sample_rate=16000):
@@ -40,7 +43,7 @@ def decode_audio_array(audio_path, sample_rate=16000):
     process = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if process.returncode != 0:
         raise RuntimeError("ffmpeg nie zdekodowal audio: " + process.stderr.decode(errors="ignore")[-300:])
-    return np.frombuffer(process.stdout, dtype=np.float32).copy()
+    return numpy.frombuffer(process.stdout, dtype=numpy.float32).copy()
 
 
 def transcribe_file(model, audio_path):

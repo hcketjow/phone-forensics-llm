@@ -109,14 +109,31 @@ dla kilku slotów nie mieści się w 8 GB VRAM (wszystko robi się wolniejsze).
 
 Wspólne reguły odrzucania szumu, które dostaje każdy agent, są w `prompts/agent_rules.md`.
 Każda decyzja, także odrzucenie tabeli jako szumu, trafia do `agent_decisions` (z powodem
-i mapowaniem kolumn), więc wynik można zweryfikować. Nowego agenta dodaje się jako kolejny
+i mapowaniem kolumn), więc wynik można zweryfikować. To dziennik pracy agenta, nie wyniki: oceniany
+obiekt opisują kolumny `copied_table` (kopia tabeli z bazy telefonu, `aplikacja__plik__tabela`),
+`db_file` i `original_table` (skąd tabela pochodzi) albo `text_batch` (partia przeczytanych tekstów).
+Nowego agenta dodaje się jako kolejny
 `Domain` w `src/agents.py`. Dane z binarnych plików (np. bufory Google Maps, EXIF) dalej
 dekodują funkcje z `file_artifacts.py`, a ich wynik jest w tabeli `locations`.
+
+## Praca offline
+
+Dane z telefonów nie opuszczają komputera: Bielik i model embeddingów działają w lokalnej Ollamie
+(`127.0.0.1:11434`), GUI słucha tylko na `127.0.0.1`, a nazwy miejscowości daje lokalna baza
+`reverse_geocoder`. `src/offline_mode.py` wyłącza też połączenia samych bibliotek: zapytania
+Hugging Face o nowsze wersje modeli (`HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE`, jawne
+`local_files_only` dla BLIP i Whispera), sprawdzanie internetu przez `ultralytics` (`YOLO_OFFLINE`)
+i telemetrię. Sprawdzone przy całkowicie odciętej sieci (`unshare -rn`): analiza zdjęć, transkrypcja
+i ekstrakcja działają bez internetu.
+
+Modele (BLIP, Whisper, YOLO, Bielik, bge-m3) trzeba mieć pobrane wcześniej. Na nowym komputerze
+pierwsze pobranie modeli Hugging Face wymaga jednorazowo `HF_HUB_OFFLINE=0`, np.
+`HF_HUB_OFFLINE=0 python src/pipeline.py ...`; modele Ollamy pobiera `ollama pull`.
 
 ## GUI (sprawy, przegląd rozmów, rozmowa z Bielikiem)
 
 ```bash
-python src/gui/server.py        # otwiera http://127.0.0.1:8765
+python src/gui_app.py        # otwiera http://127.0.0.1:8765
 ```
 
 Aplikacja działa w przeglądarce, ale tylko lokalnie (serwer słucha na 127.0.0.1) i korzysta wyłącznie
@@ -137,5 +154,21 @@ z biblioteki standardowej Pythona i lokalnej Ollamy.
 - **Rozmowa z Bielikiem** – pytania o sprawę. Model dostaje opis sprawy, telefony z oznaczeniem
   związku, wyliczone powiązania, najczęstsze kontakty, miejsca i fragmenty danych pasujące do pytania
   (przycisk „Pokaż fakty dla modelu” pokazuje dokładnie, co dostał). Historia rozmowy jest zapisywana.
+
+**Embeddingi i klastrowanie** (wymaga `ollama pull bge-m3`; liczone na CPU, żeby nie wypychać Bielika z GPU,
+wektory w `data/app/embeddings.db`):
+- **Wyszukiwanie w rozmowie z Bielikiem** – Bielik pisze przykładowe wiadomości pasujące do pytania (HyDE),
+  embeddingi układają teksty od najbardziej podobnych. Do 600 tekstów w sprawie Bielik i tak czyta wszystkie
+  (same embeddingi stawiały groźby na miejscach 22–250 z 352, więc nie mogą zastąpić czytania); przy
+  większych sprawach czyta szeroką pulę (min. 150 lub 30% tekstów) plus teksty ze słowami z pytania.
+- **Tematy rozmów** (zakładka telefonu) – KMeans na embeddingach wiadomości, nazwy i opisy tematów od Bielika.
+  Liczone raz w tle, wynik w `data/app/topics.db`.
+- **Skupiska miejsc** (zakładka telefonu) – DBSCAN (haversine, 150 m): stałe miejsca z liczbą pozycji, dni
+  i porą dnia wg czasu lokalnego telefonu. W „Powiązaniach”: wspólne skupiska dwóch telefonów (do 300 m)
+  z dniami, w których oba tam były.
+- **Sieć kontaktów** (zakładka „Powiązania”) – graf telefony–kontakty ważony wiadomościami i połączeniami,
+  grupy metodą Louvain, wspólne kontakty wyróżnione.
+
+Bielik dostaje w kontekście wspólne skupiska, tematy rozmów i stałe miejsca każdego telefonu.
 
 Magazyn spraw: `data/app/cases.db`. Usunięcie sprawy lub telefonu w GUI nie usuwa danych z dysku.

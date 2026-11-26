@@ -1,11 +1,3 @@
-"""Naprawa dat Chrome w istniejącej bazie data.db bez ponownej ekstrakcji.
-
-Przed poprawką adapterów (webkit_utc) czas Chrome – mikrosekundy od 1601-01-01 – był liczony jak
-czas Unixa, co dawało daty z roku ~2395. Błąd jest dokładnie odwracalny: zła data = poprawna data
-+ 11 644 473 600 s. Skrypt poprawia tylko daty późniejsze niż rok 2200, więc można go uruchomić
-wielokrotnie. Kolumny z błędem: historia, wyszukiwania, pobrania, zapisane loginy i ciasteczka
-Chrome (wiersze innych przeglądarek mają poprawne daty i nie spełniają warunku).
-"""
 import argparse
 import sqlite3
 
@@ -18,15 +10,14 @@ COLUMNS = {
     "saved_logins": ("created_utc",),
     "cookies": ("created_utc", "last_access_utc"),
 }
-# Wzmianki agentów z historii przeglądarki dziedziczą czas z browser_history.
 AGENT_TABLES = ("agent_lokalizacje", "agent_osoby")
 
 
 def fix(database_path):
     db = sqlite3.connect(database_path)
-    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    targets = [(t, c) for t, cols in COLUMNS.items() if t in tables for c in cols]
-    targets += [(t, "time_utc") for t in AGENT_TABLES if t in tables]
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    targets = [(table, column) for table, cols in COLUMNS.items() if table in tables for column in cols]
+    targets += [(table, "time_utc") for table in AGENT_TABLES if table in tables]
     total = 0
     for table, column in targets:
         changed = db.execute(

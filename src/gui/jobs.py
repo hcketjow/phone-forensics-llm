@@ -1,5 +1,3 @@
-"""Przetwarzanie telefonów w tle: kolejka uruchamia pipeline.py dla kolejnych ekstrakcji (po jednej
-naraz – wszystkie kroki korzystają z tego samego GPU), zapisuje log i ścieżkę wynikowej bazy."""
 import os
 import queue
 import re
@@ -11,6 +9,7 @@ import zipfile
 
 from adapters import PROJECT_DIR
 from gui import store
+from offline_mode import OFFLINE_ENVIRONMENT
 
 EXTRACTIONS_DIR = os.path.join(PROJECT_DIR, "data", "extractions")
 LOG_DIR = os.path.join(store.APP_DIR, "logs")
@@ -23,7 +22,6 @@ _queue = queue.Queue()
 
 
 def to_local_path(path):
-    """Ścieżka wklejona z Eksploratora Windows ("C:\\Users\\...") -> ścieżka w WSL (/mnt/c/Users/...)."""
     path = path.strip().strip('"').strip("'")
     match = re.match(r"^([A-Za-z]):[\\/](.*)$", path)
     if match:
@@ -33,12 +31,10 @@ def to_local_path(path):
 
 def looks_like_android_root(path):
     data = os.path.join(path, "data")
-    return os.path.isdir(data) and any(os.path.isdir(os.path.join(data, d)) for d in ("data", "user", "media"))
+    return os.path.isdir(data) and any(os.path.isdir(os.path.join(data, directory)) for directory in ("data", "user", "media"))
 
 
 def find_extraction_root(path):
-    """Folder ze zrzutem systemu plików telefonu: "Dump" z ekstrakcji FFS albo folder, który sam
-    wygląda jak katalog główny Androida. Szuka do 3 poziomów w głąb."""
     if os.path.isdir(os.path.join(path, "Dump")):
         return os.path.join(path, "Dump")
     if looks_like_android_root(path):
@@ -56,7 +52,6 @@ def find_extraction_root(path):
 
 
 def detected_extractions():
-    """Ekstrakcje leżące już w data/ i data/extractions/ – można je dodać bez kopiowania."""
     found = []
     for base in (os.path.join(PROJECT_DIR, "data"), EXTRACTIONS_DIR):
         if not os.path.isdir(base):
@@ -72,19 +67,18 @@ def detected_extractions():
 
 
 def safe_extract(archive, target):
-    """Rozpakowanie archiwum bez wychodzenia poza katalog docelowy (ścieżki "../", linki)."""
     os.makedirs(target, exist_ok=True)
     if archive.lower().endswith(".zip"):
-        with zipfile.ZipFile(archive) as z:
+        with zipfile.ZipFile(archive) as zip_file:
             base = os.path.realpath(target)
-            for member in z.infolist():
+            for member in zip_file.infolist():
                 destination = os.path.realpath(os.path.join(target, member.filename))
                 if destination != base and not destination.startswith(base + os.sep):
                     raise ValueError(f"niebezpieczna ścieżka w archiwum: {member.filename}")
-            z.extractall(target)
+            zip_file.extractall(target)
     else:
-        with tarfile.open(archive) as t:
-            t.extractall(target, filter="data")
+        with tarfile.open(archive) as tar_file:
+            tar_file.extractall(target, filter="data")
 
 
 def is_archive(name):
@@ -93,7 +87,7 @@ def is_archive(name):
 
 def phone_name(path):
     name = os.path.basename(os.path.normpath(path))
-    if name.lower().endswith(".db"):   # baza wyników: nazwą jest folder runu, np. EXTRACTION_FFS_A16__2026-...
+    if name.lower().endswith(".db"):
         return os.path.basename(os.path.dirname(os.path.abspath(path))) or name
     for suffix in ARCHIVES:
         if name.lower().endswith(suffix):
@@ -102,7 +96,6 @@ def phone_name(path):
 
 
 def add_from_path(case_id, path, name=None):
-    """Dodaje telefon z folderu ekstrakcji, archiwum albo gotowej bazy data.db."""
     path = os.path.abspath(to_local_path(path))
     if not os.path.exists(path):
         raise FileNotFoundError(f"nie ma takiej ścieżki: {path}")
@@ -151,7 +144,7 @@ def _run_pipeline(phone_id):
     with open(log_path, "w", encoding="utf-8") as log:
         process = subprocess.Popen([sys.executable, "-u", PIPELINE, phone["extraction_root"]], cwd=PROJECT_DIR,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
-                                   env={**os.environ, "PYTHONUNBUFFERED": "1"})
+                                   env={**os.environ, **OFFLINE_ENVIRONMENT, "PYTHONUNBUFFERED": "1"})
         for line in process.stdout:
             log.write(line)
             log.flush()
@@ -182,7 +175,7 @@ def _worker():
                 _run_pipeline(phone_id)
             elif job[0] == "pipeline":
                 _run_pipeline(job[1])
-        except Exception as error:  # błąd jednego telefonu nie zatrzymuje kolejki
+        except Exception as error:
             store.update_phone(job[1], status="błąd", error=str(error), finished_at=store.now())
         finally:
             _queue.task_done()
@@ -194,7 +187,6 @@ def start_worker():
 
 
 def enqueue_uploaded(case_id, upload_dir, name):
-    """Po przesłaniu folderu lub archiwum z przeglądarki: archiwum -> rozpakuj, folder -> pipeline."""
     entries = os.listdir(upload_dir)
     if len(entries) == 1 and os.path.isfile(os.path.join(upload_dir, entries[0])) and is_archive(entries[0]):
         archive = os.path.join(upload_dir, entries[0])

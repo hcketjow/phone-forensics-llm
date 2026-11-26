@@ -1,12 +1,15 @@
+import offline_mode
 import argparse
 import glob
 import os
 import sqlite3
 from collections import Counter
+
 import torch
 from PIL import Image
 from transformers import BlipForConditionalGeneration, BlipProcessor
 from ultralytics import YOLO
+
 from adapters import (
     CAPTION_MAX_TOKENS,
     CAPTION_MODEL,
@@ -59,8 +62,9 @@ def load_yolo():
 
 def load_caption(device):
     print(f"Opis sceny: model={CAPTION_MODEL} device={device}")
-    caption_processor = BlipProcessor.from_pretrained(CAPTION_MODEL)
-    caption_model = BlipForConditionalGeneration.from_pretrained(CAPTION_MODEL).to(device)
+    caption_processor = BlipProcessor.from_pretrained(CAPTION_MODEL, local_files_only=offline_mode.LOCAL_FILES_ONLY)
+    caption_model = BlipForConditionalGeneration.from_pretrained(
+        CAPTION_MODEL, local_files_only=offline_mode.LOCAL_FILES_ONLY).to(device)
     return caption_processor, caption_model
 
 

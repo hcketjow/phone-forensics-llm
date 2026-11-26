@@ -10,15 +10,8 @@ NLLB_MODEL = "facebook/nllb-200-distilled-600M"
 BIELIK_MODEL = "SpeakLeash/bielik-11b-v3.0-instruct:Q4_K_M"
 PROMPT = "prompts/court_expert.md"
 NUM_CTX = 8192
-# Ollama (tłumaczenie i agenci): domyślnie cały model na GPU. Kontekst 4096, bo przy 8192 Bielik 11B
-# nie mieści się w 8 GB VRAM i ~20% warstw liczy CPU. Zmierzone na RTX 4060 8 GB: 100% GPU, ok. 1,5x
-# szybciej niż automatyczny podział. Gdy model się nie zmieści, klient sam przechodzi na automatyczny
-# podział GPU/CPU; prompt dłuższy niż okno dostaje większe okno (ollama_env.py), zamiast zostać obcięty.
 OLLAMA_NUM_CTX = 4096
-OLLAMA_NUM_GPU = 99        # liczba warstw na GPU (99 = wszystkie); None = Ollama decyduje sama
-# Równoległe zapytania agentów. Domyślnie 1: przy OLLAMA_NUM_PARALLEL=N Ollama dzieli okno kontekstu
-# na N części, a pełne okno dla N slotów nie mieści się w 8 GB VRAM (zysk z pomiaru "2 sloty" był
-# częściowo złudny – długie prompty były obcinane). Patrz src/ollama_env.py.
+OLLAMA_NUM_GPU = 99
 OLLAMA_WORKERS = 1
 JEZYK_ZRODLOWY = "eng_Latn"
 JEZYK_DOCELOWY = "pol_Latn"
@@ -52,7 +45,6 @@ VOICE_EXTENSIONS = (".opus", ".m4a", ".aac", ".amr", ".ogg", ".mp3", ".wav", ".3
 USER_STORAGE = ("/media/0/", "/emulated/0/", "/sdcard/")
 NOT_USER = ("/Android/data/", "/Android/obb/", "/Music/Samsung/", "/hidden/")
 LOCATION_RELIABILITY = (
-    # pierwsze, bo zródło odrzuconego trafienia nadal zawiera "GPS HAL" (geo.plausible_point)
     ("szum dekodera", ("fałszywe trafienie dekodera",)),
     ("fizyczna", ("Photo EXIF", "Video GPS", "media GPS", "GPS HAL", "device position")),
     ("aktywność użytkownika", ("search history",)),
@@ -116,7 +108,7 @@ IMS_KEEP = (("REG OK", "network registered"), ("DEREG", "network deregistered"),
             ("REG FAIL", "registration failed"), ("PDN FAIL", "data connection (PDN) lost"),
             ("IncomingCall", "incoming call"), ("Reason:", "call ended"),
             ("ABSENT", "SIM absent"), ("NOTI SIM", "SIM event"), ("INIT SW", "IMS stack start"))
-RAT = {"13": "LTE", "20": "5G NR", "3": "3G", "1": "2G", "18": "Wi-Fi calling"}
+RADIO_TECHNOLOGIES = {"13": "LTE", "20": "5G NR", "3": "3G", "1": "2G", "18": "Wi-Fi calling"}
 SERVICE_START = re.compile(r"^(\d{2})/(\d{2})/(\d{4}) (\d{2}:\d{2}:\d{2})\.\d+\s+> Created")
 ISO6709 = re.compile(rb"\xa9xyz.{4}([+-]\d{1,2}(?:\.\d+)?)([+-]\d{1,3}(?:\.\d+)?)", re.S)
 VIDEO_GPS_MAX_BYTES = 512 * 1024 * 1024
