@@ -13,11 +13,13 @@ from urllib.parse import parse_qs, urlparse
 import requests
 
 from adapters import BIELIK_MODEL, PROJECT_DIR
-from gui import analysis, clusters, embeddings, jobs, periods, screening, store, topics
+from gui import analysis, clusters, embeddings, jobs, periods, screening, store, tools, topics
 from ollama_env import estimate_tokens, request_ctx
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 CHAT_PROMPT = os.path.join(PROJECT_DIR, "prompts", "case_chat.md")
+CHAT_TOOLS_PROMPT = os.path.join(PROJECT_DIR, "prompts", "case_chat_tools.md")
+TOOLS_OPTIONS = {"temperature": 0, "num_ctx": 8192, "num_predict": 1200, "repeat_penalty": 1.1}
 OLLAMA = "http://127.0.0.1:11434"
 CHAT_OPTIONS = {"temperature": 0.2, "num_ctx": 8192, "num_predict": 1200, "repeat_penalty": 1.1}
 CHAT_HISTORY_TURNS = 6
@@ -361,7 +363,8 @@ class Handler(BaseHTTPRequestHandler):
         if not question:
             raise ApiError(400, "pusta wiadomość")
         manual = (data.get("date_from") or None, data.get("date_to") or None)
-        options = {"period": manual if any(manual) else None, "auto_period": data.get("auto_period", True)}
+        options = {"period": manual if any(manual) else None, "auto_period": data.get("auto_period", True),
+                   "mode": data.get("mode") or "tools"}
         with PENDING_LOCK:
             if case["id"] in PENDING:
                 raise ApiError(409, "Bielik jeszcze odpowiada na poprzednie pytanie")
@@ -400,6 +403,15 @@ class Handler(BaseHTTPRequestHandler):
                     self.client_connected = False
 
         try:
+            if (options or {}).get("mode") == "tools":
+                with open(CHAT_TOOLS_PROMPT, encoding="utf-8") as prompt_file:
+                    rules = prompt_file.read().strip()
+                text = tools.answer(case, question, history, rules, OLLAMA, BIELIK_MODEL,
+                                    {**TOOLS_OPTIONS, "num_ctx": request_ctx(TOOLS_OPTIONS["num_ctx"])}, emit)
+                answer.append(text)
+                emit(text=text)
+                self.close_connection = True
+                return
             with open(CHAT_PROMPT, encoding="utf-8") as prompt_file:
                 rules = prompt_file.read().strip()
             llm = screening.client(BIELIK_MODEL, OLLAMA, CHAT_OPTIONS["num_ctx"])

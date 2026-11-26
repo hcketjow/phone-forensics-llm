@@ -18,6 +18,7 @@ from adapters import (BIELIK_MODEL, EXTRACTION_DIR, OLLAMA_NUM_CTX, OLLAMA_NUM_G
 import agent_clusters
 from agent_coverage import coverage, print_report
 from agent_domains import DOMAINS
+from agent_memory import AgentMemory
 from agent_fields import (CLEANERS, fallback_time, COLUMN_MIN_VALID, COORDS, EMBEDDED_COORDS, clean_coordinates, clean_email,
                           clean_label, clean_phone, clean_text, decoded, embedded_coordinates, meaningful,
                           normalized)
@@ -420,6 +421,7 @@ class DomainAgent:
                    "reliability": answer.get("reliability"),
                    "model_decision": answer.get("decision"), "model_reason": answer.get("reason"),
                    **({"second_opinion": True} if answer.get("second_opinion") else {}),
+                   **({"from_memory": answer["from_memory"]} if answer.get("from_memory") else {}),
                    **({"dropped_columns": dropped} if dropped else {})}
         model_keeps = answer.get("decision") == "zapisz"
         noise_label = NOISE_CATEGORY.search(f"{answer.get('category') or ''} {answer.get('reason') or ''}")
@@ -679,6 +681,7 @@ NOISE_KINDS = {
     "lista lub katalog (np. aplikacji, kont, plików wbudowanych)": "spis rzeczy bez działań użytkownika w czasie",
     "zasoby aplikacji (ikony, naklejki, szablony, prognozy)": "treści dostarczone przez aplikację",
     "przewidywania lub podpowiedzi systemu": "co system przewiduje, nie co użytkownik zrobił",
+    "słownik lub baza wbudowana w aplikację": "lista miast, krajów, nazw lub słów dostarczona z aplikacją",
 }
 NOISE_CATEGORY = re.compile(r"(?i)konfiguracj|ustawie[nń]|eksperyment|pami[eę][cć] podr|cache|telemetr|statystyk|diagnosty|token|synchronizacj|słownik|zasob")
 VALIDATED_KINDS = ("label", "handle", "phone", "email", "body", "url", "package", "mac", "path")
@@ -769,8 +772,9 @@ def inspect_joint(llm, rules, agents, table, records, profile=None):
     return {agent.domain.name: agent.clean_answer(answer.get(agent.domain.name), available) for agent in agents}
 
 
-def process_candidates(db, llm, rules, agents, candidates, max_tables=None, workers=1, profiles=None):
+def process_candidates(db, llm, rules, agents, candidates, max_tables=None, workers=1, profiles=None, memory=None):
     profiles = profiles or {}
+    memory = memory or AgentMemory("", enabled=False)
     by_name = {agent.domain.name: agent for agent in agents}
     order, wanted = [], {}
     for name, found in candidates.items():
@@ -813,15 +817,27 @@ def process_candidates(db, llm, rules, agents, candidates, max_tables=None, work
         table, records, active = job
         try:
             profile = profiles.get(table["copy_table"])
-            answers = inspect_joint(llm, rules, active, table, records, profile)
             forced = forced_domains(profile)
-            doubtful = [agent for agent in active if not answers[agent.domain.name]["mapping"]
-                        and (agent.keyword_hit(table) or agent.domain.name in forced)]
-            if doubtful:
-                second = inspect_joint(llm, rules, doubtful, table, records, profile)
-                for agent in doubtful:
-                    if second[agent.domain.name]["mapping"]:
-                        answers[agent.domain.name] = {**second[agent.domain.name], "second_opinion": True}
+            answers = {}
+            for agent in active:
+                cached = memory.analysis(table, agent.domain.name)
+                if cached and not (not cached.get("mapping") and agent.domain.name in forced):
+                    available = set(records[0][1]) if table["kind"].startswith("key-value") else \
+                        {column.strip() for column in table["columns"].split(",")}
+                    answers[agent.domain.name] = {**agent.clean_answer(cached, available), "from_memory": cached["from_memory"]}
+            remaining = [agent for agent in active if agent.domain.name not in answers]
+            if remaining:
+                fresh = inspect_joint(llm, rules, remaining, table, records, profile)
+                doubtful = [agent for agent in remaining if not fresh[agent.domain.name]["mapping"]
+                            and (agent.keyword_hit(table) or agent.domain.name in forced)]
+                if doubtful:
+                    second = inspect_joint(llm, rules, doubtful, table, records, profile)
+                    for agent in doubtful:
+                        if second[agent.domain.name]["mapping"]:
+                            fresh[agent.domain.name] = {**second[agent.domain.name], "second_opinion": True}
+                for agent in remaining:
+                    memory.remember_analysis(table, agent.domain.name, fresh[agent.domain.name])
+                answers.update(fresh)
             return answers
         except RuntimeError as error:
             return error
@@ -892,7 +908,10 @@ def clean_saved(db, agents, skipped_tables):
     db.commit()
 
 
-def verify_saved(db, llm, rules, agents):
+def verify_saved(db, llm, rules, agents, memory=None):
+    memory = memory or AgentMemory("", enabled=False)
+    catalog = {row[0]: dict(zip(("copy_table", "app", "original_table", "columns", "kind"), row)) for row in db.execute(
+        "SELECT copy_table, app, original_table, columns, kind FROM table_catalog")}
     for agent in [agent for agent in agents if agent.domain.verify]:
         domain = agent.domain
         kinds = [*NOISE_KINDS, domain.verify_label]
@@ -921,11 +940,15 @@ def verify_saved(db, llm, rules, agents):
                       f"Przykładowe rekordy:\n{sample}\n\n"
                       "Najpierw w polu opis napisz jednym zdaniem, czym są te rekordy i kto je tworzy (użytkownik czy "
                       f"system/aplikacja automatycznie). Potem wybierz kind:\n{options}\n")
-            try:
-                answer = llm.ask(agent.system, prompt, schema)
-            except RuntimeError as error:
-                agent.decide("weryfikacja", copied_table, app, "błąd", str(error))
-                continue
+            table = catalog.get(copied_table, {"copy_table": copied_table})
+            answer = memory.verification(table, domain.name)
+            if answer is None:
+                try:
+                    answer = llm.ask(agent.system, prompt, schema)
+                except RuntimeError as error:
+                    agent.decide("weryfikacja", copied_table, app, "błąd", str(error))
+                    continue
+                memory.remember_verification(table, domain.name, answer.get("kind"), answer.get("opis"))
             if answer.get("kind") == domain.verify_label:
                 agent.decide("weryfikacja", copied_table, app, "potwierdzona", answer.get("opis"), saved=len(rows))
                 continue
@@ -939,8 +962,9 @@ def verify_saved(db, llm, rules, agents):
     db.commit()
 
 
-def select_shared(llm, agents, rules, tables, workers=1, profiles=None):
+def select_shared(llm, agents, rules, tables, workers=1, profiles=None, memory=None):
     profiles = profiles or {}
+    memory = memory or AgentMemory("", enabled=False)
     groups = structure_groups(tables)
 
     def content(group):
@@ -955,6 +979,35 @@ def select_shared(llm, agents, rules, tables, workers=1, profiles=None):
         **{name: {"type": "boolean"} for name in names}, "why": {"type": "string", "maxLength": 80}}}
     system = joint_system(rules, agents)
     chosen = {name: {} for name in names}
+
+    def apply_verdicts(group, verdicts):
+        for agent in agents:
+            name = agent.domain.name
+            for table in group:
+                forced = forced_domains(profiles.get(table["copy_table"]))
+                if verdicts.get(name) is True:
+                    chosen[name][table["copy_table"]] = (table, f"model: {verdicts.get('why', '')}")
+                elif agent.keyword_hit(table):
+                    chosen[name][table["copy_table"]] = (table, "słowa kluczowe w nazwach kolumn")
+                elif name in forced:
+                    chosen[name][table["copy_table"]] = (table, forced[name])
+                else:
+                    agent.decide("selekcja", table["copy_table"], table["app"], "pominięta",
+                                 "ani model, ani słowa kluczowe, ani treść nie wskazały związku z dziedziną"
+                                 + (f" (decyzja z pamięci: {verdicts['source']})" if verdicts.get("source") else ""))
+
+    unknown = []
+    for group in groups:
+        remembered = memory.selection(group[0], names)
+        if remembered is None:
+            unknown.append(group)
+            continue
+        apply_verdicts(group, {**{name: entry["chosen"] for name, entry in remembered.items()},
+                               "why": next((entry["why"] for entry in remembered.values() if entry["why"]), ""),
+                               "source": next(iter(remembered.values()))["source"]})
+    if len(unknown) < len(groups):
+        print(f"  pamięć decyzji: {len(groups) - len(unknown)} z {len(groups)} struktur znanych z innych telefonów")
+    groups = unknown
     batches = token_batches(groups, lambda group: f"{group[0]['app']} / {group[0]['db_file']} / {group[0]['original_table']}: "
                                               f"{group[0]['columns'][:250]}{content(group)}", TRIAGE_BATCH, TRIAGE_TOKENS)
     print(f"  katalog: {len(tables)} tabel, {len(groups)} unikalnych struktur, {len(batches)} partii")
@@ -982,32 +1035,25 @@ def select_shared(llm, agents, rules, tables, workers=1, profiles=None):
             answer = {}
         for index, group in enumerate(batch, 1):
             verdicts = answer.get(f"t{index}") if isinstance(answer.get(f"t{index}"), dict) else {}
-            for agent in agents:
-                name = agent.domain.name
-                for table in group:
-                    forced = forced_domains(profiles.get(table["copy_table"]))
-                    if verdicts.get(name) is True:
-                        chosen[name][table["copy_table"]] = (table, f"model: {verdicts.get('why', '')}")
-                    elif agent.keyword_hit(table):
-                        chosen[name][table["copy_table"]] = (table, "słowa kluczowe w nazwach kolumn")
-                    elif name in forced:
-                        chosen[name][table["copy_table"]] = (table, forced[name])
-                    else:
-                        agent.decide("selekcja", table["copy_table"], table["app"], "pominięta",
-                                     "ani model, ani słowa kluczowe, ani treść nie wskazały związku z dziedziną")
+            apply_verdicts(group, verdicts)
+            if answer:
+                for name in names:
+                    memory.remember_selection(group[0], name, verdicts.get(name) is True, verdicts.get("why", ""))
         print(f"  selekcja {number}/{len(batches)}: kandydaci – "
               + ", ".join(f"{name} {len(found)}" for name, found in chosen.items()))
     return {name: list(found.values()) for name, found in chosen.items()}
 
 
 def run_agents(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, endpoint="http://127.0.0.1:11434",
-               max_tables=None, use_tables=True, use_texts=True, num_gpu=OLLAMA_NUM_GPU, workers=OLLAMA_WORKERS):
+               max_tables=None, use_tables=True, use_texts=True, num_gpu=OLLAMA_NUM_GPU, workers=OLLAMA_WORKERS,
+               use_memory=True):
     unknown = [name for name in names if name not in DOMAINS]
     if unknown:
         raise ValueError(f"nieznani agenci: {', '.join(unknown)}; dostępni: {', '.join(DOMAINS)}")
     with open(RULES_PATH, encoding="utf-8") as rules_file:
         rules = rules_file.read().strip()
     llm = OllamaJSON(model, endpoint, num_gpu=num_gpu)
+    memory = AgentMemory(os.path.basename(os.path.dirname(os.path.abspath(database_path))), enabled=use_memory)
     db = sqlite3.connect(database_path, timeout=30)
     try:
         agents = [DomainAgent(db, llm, DOMAINS[name], rules, max_tables, workers) for name in names]
@@ -1021,16 +1067,18 @@ def run_agents(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, endpoint
             profiles = profile_catalog(db, catalog)
             print(f"  profil treści: {sum(1 for profile in profiles.values() if profile['columns'])} tabel z wykrytymi "
                   f"wartościami w {time.monotonic() - started:.0f} s")
-            candidates = select_shared(llm, agents, rules, catalog, workers, profiles)
+            candidates = select_shared(llm, agents, rules, catalog, workers, profiles, memory)
             timings.append(("selekcja", time.monotonic() - started))
             print("\nAnaliza kandydatów: " + ", ".join(f"{name} {len(found)}" for name, found in candidates.items()))
             started = time.monotonic()
-            process_candidates(db, llm, rules, agents, candidates, max_tables, workers, profiles)
+            process_candidates(db, llm, rules, agents, candidates, max_tables, workers, profiles, memory)
             timings.append(("analiza tabel", time.monotonic() - started))
             print("\nWeryfikacja zapisanych tabel")
             started = time.monotonic()
             clean_saved(db, agents, skipped_fts)
-            verify_saved(db, llm, rules, agents)
+            verify_saved(db, llm, rules, agents, memory)
+            print(f"  decyzje z pamięci: selekcja {memory.hits['selection']} struktur, analiza {memory.hits['analysis']}, "
+                  f"weryfikacja {memory.hits['verification']}")
             timings.append(("weryfikacja", time.monotonic() - started))
             for agent in agents:
                 if agent.domain.artifacts:
@@ -1154,6 +1202,8 @@ def main():
                         help="warstwy modelu na GPU (domyślnie %(default)s = wszystkie; 'auto' = Ollama decyduje)")
     parser.add_argument("--artifacts-only", action="store_true",
                         help="przelicz tylko pozycje z dekoderów plików binarnych (bez modelu)")
+    parser.add_argument("--no-memory", action="store_true",
+                        help="nie korzystaj z pamięci decyzji z innych telefonów (każda tabela oceniana od nowa)")
     parser.add_argument("--verify-only", action="store_true",
                         help="tylko weryfikacja zapisanych tabel, łączenie znalezisk i pokrycie (bez ponownej analizy)")
     parser.add_argument("--workers", type=int, default=OLLAMA_WORKERS,
@@ -1173,7 +1223,7 @@ def main():
         return
     try:
         run_agents(database_path, names, args.model, args.ollama, args.max_tables,
-                   not args.skip_tables, not args.skip_texts, args.num_gpu, args.workers)
+                   not args.skip_tables, not args.skip_texts, args.num_gpu, args.workers, not args.no_memory)
     except ValueError as error:
         parser.error(str(error))
     print(f"\nWyniki agentów zapisano w {database_path}")

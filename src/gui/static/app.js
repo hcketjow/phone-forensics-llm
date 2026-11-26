@@ -943,45 +943,82 @@ async function viewClusters(body, phone) {
   });
 }
 
-const GROUP_COLORS = ["#2f6fde", "#1f8a4c", "#b7791f", "#9b51e0", "#d14d72", "#0f8b8d", "#7a6a53", "#c43d3d"];
-
 function drawNetwork(container, network) {
-  const width = container.clientWidth || 900, height = 520;
-  const nodes = network.nodes.map((node, index) => ({ ...node, x: width / 2 + Math.cos(index) * 200 * Math.random(), y: height / 2 + Math.sin(index) * 160 * Math.random(), velocityX: 0, velocityY: 0 }));
-  const index = Object.fromEntries(nodes.map((node, index) => [node.id, index]));
-  const edges = network.edges.map((edge) => ({ ...edge, sourceIndex: index[edge.source], targetIndex: index[edge.target] }));
-  for (let step = 0; step < 400; step++) {
-    const alpha = 1 - step / 400;
-    for (let first = 0; first < nodes.length; first++) for (let second = first + 1; second < nodes.length; second++) {
-      const deltaX = nodes[first].x - nodes[second].x, deltaY = nodes[first].y - nodes[second].y, distanceSquared = Math.max(deltaX * deltaX + deltaY * deltaY, 25);
-      const force = 2200 / distanceSquared;
-      nodes[first].velocityX += deltaX * force / Math.sqrt(distanceSquared); nodes[first].velocityY += deltaY * force / Math.sqrt(distanceSquared);
-      nodes[second].velocityX -= deltaX * force / Math.sqrt(distanceSquared); nodes[second].velocityY -= deltaY * force / Math.sqrt(distanceSquared);
-    }
-    for (const edge of edges) {
-      const sourceNode = nodes[edge.sourceIndex], targetNode = nodes[edge.targetIndex], deltaX = targetNode.x - sourceNode.x, deltaY = targetNode.y - sourceNode.y, distance = Math.max(Math.hypot(deltaX, deltaY), 1);
-      const force = (distance - 90) * 0.02;
-      sourceNode.velocityX += deltaX / distance * force; sourceNode.velocityY += deltaY / distance * force; targetNode.velocityX -= deltaX / distance * force; targetNode.velocityY -= deltaY / distance * force;
-    }
-    for (const node of nodes) {
-      node.velocityX += (width / 2 - node.x) * 0.004; node.velocityY += (height / 2 - node.y) * 0.004;
-      node.x = Math.min(width - 20, Math.max(20, node.x + node.velocityX * alpha)); node.y = Math.min(height - 20, Math.max(20, node.y + node.velocityY * alpha));
-      node.velocityX *= 0.6; node.velocityY *= 0.6;
-    }
+  const width = Math.max(700, container.clientWidth || 900);
+  const phones = network.nodes.filter((node) => node.kind === "phone");
+  const contacts = network.nodes.filter((node) => node.kind === "contact");
+  const shared = contacts.filter((node) => node.shared).sort((first, second) => second.interactions - first.interactions);
+  const owner = {};
+  for (const edge of network.edges) if (!edge.direct) (owner[edge.target] ||= []).push(edge.source);
+  const PER_PHONE = 14;
+  const privateBy = Object.fromEntries(phones.map((phone) => [phone.id, contacts
+    .filter((node) => !node.shared && owner[node.id]?.[0] === phone.id).sort((first, second) => second.interactions - first.interactions)]));
+  const fanCount = Math.max(1, ...Object.values(privateBy).map((list) => Math.min(list.length, PER_PHONE)));
+  const height = Math.max(460, shared.length * 38 + 220, fanCount * 30 + 140);
+  const position = {};
+  const centerY = height / 2;
+  if (phones.length <= 2) {
+    phones.forEach((phone, index) => { position[phone.id] = { x: phones.length === 1 ? width * 0.35 : index === 0 ? width * 0.3 : width * 0.7, y: centerY, side: index === 0 ? -1 : 1 }; });
+  } else {
+    phones.forEach((phone, index) => {
+      const angle = (2 * Math.PI * index) / phones.length - Math.PI / 2;
+      position[phone.id] = { x: width / 2 + Math.cos(angle) * width * 0.28, y: centerY + Math.sin(angle) * height * 0.32, side: Math.cos(angle) < 0 ? -1 : 1 };
+    });
   }
-  const maxW = Math.max(1, ...edges.map((edge) => edge.weight));
-  const svgEdges = edges.map((edge) => `<line x1="${nodes[edge.sourceIndex].x}" y1="${nodes[edge.sourceIndex].y}" x2="${nodes[edge.targetIndex].x}" y2="${nodes[edge.targetIndex].y}"
-      stroke="var(--muted)" stroke-opacity=".45" stroke-width="${(1 + 4 * Math.log1p(edge.weight) / Math.log1p(maxW)).toFixed(1)}">
-      <title>${escapeHtml(nodes[edge.sourceIndex].label)} – ${escapeHtml(nodes[edge.targetIndex].label)}: ${edge.messages} wiad., ${edge.calls} poł.${edge.in_contacts ? ", w kontaktach" : ""}</title></line>`).join("");
-  const svgNodes = nodes.map((node) => {
-    const phone = node.kind === "phone", shared = !phone && node.phones > 1;
-    const radius = phone ? 16 : shared ? 9 : 5;
-    const color = phone ? "var(--text)" : GROUP_COLORS[node.group % GROUP_COLORS.length];
-    const label = phone || shared ? `<text x="${node.x}" y="${node.y - radius - 4}" text-anchor="middle" class="net-label ${phone ? "phone" : ""}">${escapeHtml(node.label)}</text>` : "";
-    return `<g><circle cx="${node.x}" cy="${node.y}" r="${radius}" fill="${color}" ${shared ? 'stroke="var(--danger)" stroke-width="3"' : ""}>
-      <title>${escapeHtml(node.label)}${phone ? ` (telefon${node.relation ? ", " + escapeHtml(node.relation) : ""})` : ` – grupa ${node.group + 1}${shared ? `, wspólny dla ${node.phones} telefonów` : ""}`}</title></circle>${label}</g>`;
+  shared.forEach((node, index) => {
+    const linked = (owner[node.id] || []).map((id) => position[id]).filter(Boolean);
+    const x = linked.reduce((sum, point) => sum + point.x, 0) / Math.max(1, linked.length);
+    position[node.id] = { x: phones.length <= 2 ? width / 2 : x, y: centerY + 30 + index * 38 - (shared.length > 3 ? (shared.length - 3) * 19 : 0), side: 0 };
+  });
+  const hidden = {};
+  for (const phone of phones) {
+    const list = privateBy[phone.id], shown = list.slice(0, PER_PHONE), base = position[phone.id];
+    hidden[phone.id] = list.length - shown.length;
+    shown.forEach((node, index) => {
+      const spread = Math.min(130, 20 * shown.length) * Math.PI / 180;
+      const angle = (shown.length === 1 ? 0 : -spread / 2 + (spread * index) / (shown.length - 1));
+      const radius = 160 + (index % 2) * 45;
+      const y = base.y + Math.sin(angle) * radius;
+      position[node.id] = { x: base.x + base.side * Math.cos(angle) * radius, y: Math.min(height - 40, Math.max(30, y)), side: base.side };
+    });
+  }
+  const visibleEdges = network.edges.filter((edge) => position[edge.source] && position[edge.target]);
+  const maxWeight = Math.max(1, ...visibleEdges.filter((edge) => !edge.direct).map((edge) => edge.weight));
+  const svgEdges = visibleEdges.map((edge) => {
+    const from = position[edge.source], to = position[edge.target];
+    if (edge.direct) {
+      const lift = Math.max(70, shared.length * 19 + 50);
+      const controlX = (from.x + to.x) / 2, controlY = Math.min(from.y, to.y) - lift * 2;
+      return `<g><path d="M ${from.x} ${from.y} Q ${controlX} ${controlY} ${to.x} ${to.y}" class="net-direct" fill="none"><title>Bezpośrednia komunikacja: ${edge.messages} identycznych wiadomości wysłanych w jednym telefonie i odebranych w drugim</title></path>
+        <text x="${controlX}" y="${(from.y + to.y) / 2 - lift - 10}" text-anchor="middle" class="net-direct-label">${edge.messages} wiadomości bezpośrednio między telefonami</text></g>`;
+    }
+    const strokeWidth = (1 + 4 * Math.log1p(edge.weight) / Math.log1p(maxWeight)).toFixed(1);
+    const dashed = !edge.messages && !edge.calls;
+    return `<line x1="${from.x}" y1="${from.y}" x2="${to.x}" y2="${to.y}" class="net-edge ${dashed ? "dashed" : ""}" stroke-width="${strokeWidth}">
+      <title>${edge.messages} wiad., ${edge.calls} poł.${edge.in_contacts ? ", zapisany w kontaktach" : ""}</title></line>`;
   }).join("");
-  container.innerHTML = `<svg viewBox="0 0 ${width} ${height}" class="network">${svgEdges}${svgNodes}</svg>`;
+  const svgNodes = network.nodes.filter((node) => position[node.id]).map((node) => {
+    const point = position[node.id], phone = node.kind === "phone";
+    const radius = phone ? 20 : node.shared ? 9 : 6;
+    const anchor = phone ? "middle" : point.side < 0 ? "end" : point.side > 0 ? "start" : "middle";
+    const dx = phone ? 0 : point.side < 0 ? -radius - 5 : point.side > 0 ? radius + 5 : 0;
+    const dy = phone ? radius + 18 : point.side === 0 ? -radius - 5 : 4;
+    const title = phone ? `${node.label}${node.own_number ? ` – numer w drugim telefonie: …${node.own_number}` : ""}`
+      : `${node.names.join(", ") || "bez nazwy"} (…${node.key})${node.shared ? ` – wspólny dla ${node.phones} telefonów` : ""}; ${node.interactions} wiad./poł.`;
+    return `<g class="net-node ${phone ? "phone" : node.shared ? "shared" : "own"}"><circle cx="${point.x}" cy="${point.y}" r="${radius}"><title>${escapeHtml(title)}</title></circle>
+      <text x="${point.x + dx}" y="${point.y + dy}" text-anchor="${anchor}" class="net-label ${phone ? "phone" : ""}">${escapeHtml(node.label)}</text>
+      ${phone && node.own_number ? `<text x="${point.x}" y="${point.y + radius + 34}" text-anchor="middle" class="net-sub">numer: …${escapeHtml(node.own_number)}</text>` : ""}</g>`;
+  }).join("");
+  const more = phones.filter((phone) => hidden[phone.id] > 0).map((phone) => {
+    const point = position[phone.id];
+    return `<text x="${point.x + point.side * 120}" y="${height - 14}" text-anchor="middle" class="net-sub">+${hidden[phone.id]} rzadszych kontaktów</text>`;
+  }).join("");
+  container.innerHTML = `<svg viewBox="0 0 ${width} ${height}" class="network" style="height:${height}px">${svgEdges}${svgNodes}${more}</svg>
+    <div class="net-legend small">
+      <span><i class="lg phone"></i> telefon w sprawie</span><span><i class="lg shared"></i> kontakt wspólny dla kilku telefonów</span>
+      <span><i class="lg own"></i> kontakt jednego telefonu</span><span><i class="lg direct"></i> bezpośrednia komunikacja (dowód: te same wiadomości w obu telefonach)</span>
+      <span><i class="lg dashed"></i> tylko w książce adresowej</span></div>
+    ${network.skipped_service.length ? `<p class="hint small mb-0">Pominięto numery usługowe operatora: ${escapeHtml(network.skipped_service.join(", "))}.</p>` : ""}`;
 }
 
 async function renderLinks(root) {
@@ -994,9 +1031,10 @@ async function renderLinks(root) {
     <div class="warn-box">Powiązania wyliczone automatycznie z danych (bez modelu). Telefony oznaczone jako
       „możliwe podejrzenie” traktuj jako hipotezę – wspólny kontakt nie oznacza jeszcze związku ze sprawą.</div>
     <h2>Sieć kontaktów</h2>
-    <p class="hint small">Duże czarne kółka to telefony, mniejsze – kontakty (kolor = grupa wykryta metodą Louvain).
-      Kontakty z czerwoną obwódką są wspólne dla kilku telefonów. Najedź na element, aby zobaczyć liczbę wiadomości i połączeń.
-      Numer właściciela telefonu nie jest znany, więc bezpośredni kontakt między telefonami widać tylko przez wspólne numery.</p>
+    <p class="hint small">Na grafie są tylko kontakty, z którymi była wymiana wiadomości lub połączeń (oraz numery zapisane w kilku telefonach).
+      Bezpośredni kontakt między telefonami jest wykrywany po identycznych wiadomościach wysłanych w jednym i odebranych w drugim w ciągu 10 minut.
+      Najedź na element, aby zobaczyć szczegóły.</p>
+    <div id="l-direct"></div>
     <div id="l-network" class="card network-box"><p class="hint">Rysowanie sieci…</p></div>
     <h2>Wspólne numery i identyfikatory</h2><div id="l-ids"></div>
     <h2>Wspólne skupiska miejsc</h2><div id="l-clusters"></div>
@@ -1004,6 +1042,13 @@ async function renderLinks(root) {
   api(`/api/cases/${state.caseId}/network`).then((network) => {
     const box = findElement("#l-network", root);
     if (box) (network.nodes.length ? drawNetwork(box, network) : (box.innerHTML = '<p class="hint">Brak danych o kontaktach.</p>'));
+    const direct = findElement("#l-direct", root);
+    const names = Object.fromEntries(state.case.phones.map((phone) => [phone.id, phone.name]));
+    if (direct) direct.innerHTML = network.direct.map((link) => `<div class="card direct-card mb-3">
+        <b>${escapeHtml(names[link.phone_a])} ↔ ${escapeHtml(names[link.phone_b])}: bezpośrednia komunikacja – ${link.count} wiadomości</b>
+        <div class="small hint">${escapeHtml(names[link.phone_b])} jest zapisany w ${escapeHtml(names[link.phone_a])} pod numerem …${escapeHtml(link.number_of_b_in_a || "?")};
+          ${escapeHtml(names[link.phone_a])} w ${escapeHtml(names[link.phone_b])} pod numerem …${escapeHtml(link.number_of_a_in_b || "?")}.</div>
+        <ul class="small mb-0 mt-1">${link.examples.map((example) => `<li>${formatTime(example.time_utc)} · od ${escapeHtml(example.from)}: „${escapeHtml(example.text)}”</li>`).join("")}</ul></div>`).join("");
   }).catch((error) => { const box = findElement("#l-network", root); if (box) box.textContent = error.message; });
   api(`/api/cases/${state.caseId}/shared-clusters`).then((shared) => {
     const box = findElement("#l-clusters", root);

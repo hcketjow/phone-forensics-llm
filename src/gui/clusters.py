@@ -1,9 +1,9 @@
 import os
+import re
 from collections import Counter
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-import networkx
 import numpy
 from sklearn.cluster import DBSCAN
 
@@ -99,35 +99,110 @@ def shared_clusters(phones):
     return shared
 
 
+SERVICE_LABEL = re.compile(r"(?i)obslug|poczta g|voicemail|informacj|roaming|telekonferenc|infolini|doladow|serwis|"
+                           r"operator|customer|biuro|centrum|pomoc|support|alert|rcb|^(play|plus|orange|t-mobile|heyah|virgin)\b")
+DIRECT_WINDOW_S = 600
+GENERIC_CONTACT_LABEL = re.compile(r"(?i)^(komorka|telefon|mobile|cell|dom|home|praca|work|inny|other|glowny|main|faks|fax)$")
+MIN_DIRECT_TEXT = 6
+
+
+def service_identifier(info):
+    return any(SERVICE_LABEL.search(analysis.strip_pl(label)) for label in info["labels"])
+
+
+def message_rows(db_path):
+    with analysis.open_ro(db_path) as db:
+        if not analysis.has_table(db, "messages"):
+            return []
+        return db.execute("SELECT time_utc, direction, contact, body FROM messages WHERE body IS NOT NULL").fetchall()
+
+
+def seconds(time_utc):
+    try:
+        return datetime.strptime(str(time_utc)[:19], "%Y-%m-%d %H:%M:%S").timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def direct_links(phones):
+    found = []
+    rows = {phone["id"]: message_rows(phone["db_path"]) for phone in phones}
+    for index, phone_a in enumerate(phones):
+        for phone_b in phones[index + 1:]:
+            by_text = {}
+            for time_utc, direction, contact, body in rows[phone_b["id"]]:
+                text = analysis.strip_pl(" ".join(str(body).split()))
+                if len(text) >= MIN_DIRECT_TEXT:
+                    by_text.setdefault(text, []).append((seconds(time_utc), direction, contact))
+            matches, numbers_a, numbers_b = [], Counter(), Counter()
+            for time_utc, direction, contact, body in rows[phone_a["id"]]:
+                text = analysis.strip_pl(" ".join(str(body).split()))
+                moment = seconds(time_utc)
+                for other_moment, other_direction, other_contact in by_text.get(text, []):
+                    if moment is None or other_moment is None or abs(moment - other_moment) > DIRECT_WINDOW_S:
+                        continue
+                    if {direction, other_direction} != {"sent", "received"}:
+                        continue
+                    matches.append({"time_utc": time_utc, "text": str(body)[:120], "from": phone_a["name"] if direction == "sent" else phone_b["name"]})
+                    if analysis.number_key(contact):
+                        numbers_a[analysis.number_key(contact)] += 1
+                    if analysis.number_key(other_contact):
+                        numbers_b[analysis.number_key(other_contact)] += 1
+                    break
+            if matches:
+                found.append({"phone_a": phone_a["id"], "phone_b": phone_b["id"], "count": len(matches), "examples": matches[:5],
+                              "number_of_b_in_a": numbers_a.most_common(1)[0][0] if numbers_a else None,
+                              "number_of_a_in_b": numbers_b.most_common(1)[0][0] if numbers_b else None})
+    return found
+
+
 def contact_network(phones):
     ready = [phone for phone in phones if phone.get("db_path") and os.path.exists(phone["db_path"])]
-    graph = networkx.Graph()
-    per_phone = {}
+    direct = direct_links(ready)
+    own_numbers = {}
+    for link in direct:
+        if link["number_of_b_in_a"]:
+            own_numbers[link["number_of_b_in_a"]] = link["phone_b"]
+        if link["number_of_a_in_b"]:
+            own_numbers[link["number_of_a_in_b"]] = link["phone_a"]
+    per_phone, skipped = {}, set()
     for phone in ready:
-        node = f"p{phone['id']}"
-        graph.add_node(node, label=phone["name"], kind="phone", relation=phone.get("relation_label"))
         ids = analysis.identifiers(phone["db_path"])
-        weights = {key: info["messages"] + 3 * info["calls"] + (1 if info["contact"] else 0) for key, info in ids.items()}
-        per_phone[phone["id"]] = (ids, weights)
-    seen_in = Counter(key for ids, _ in per_phone.values() for key in ids)
+        kept = {}
+        for key, info in ids.items():
+            if service_identifier(info):
+                skipped.update(info["labels"])
+                continue
+            if key in own_numbers:
+                continue
+            kept[key] = info
+        per_phone[phone["id"]] = kept
+    interacting = {key for kept in per_phone.values() for key, info in kept.items() if info["messages"] or info["calls"]}
+    seen_in = Counter(key for kept in per_phone.values() for key in kept)
+    nodes = [{"id": f"p{phone['id']}", "kind": "phone", "label": phone["name"], "relation": phone.get("relation_label"),
+              "own_number": next((number for number, owner in own_numbers.items() if owner == phone["id"]), None)}
+             for phone in ready]
+    edges, contacts = [], {}
     for phone in ready:
-        ids, weights = per_phone[phone["id"]]
-        top = sorted(weights, key=lambda key: -weights[key])[:MAX_CONTACTS_PER_PHONE]
-        keep = set(top) | {key for key in ids if seen_in[key] > 1}
-        for key in keep:
-            info = ids[key]
-            node = f"c{key}"
-            label = sorted(info["labels"])[0] if info["labels"] else f"…{key}"
-            if node not in graph:
-                graph.add_node(node, label=label, kind="contact", key=key, phones=seen_in[key])
-            graph.add_edge(f"p{phone['id']}", node, weight=max(1, weights[key]),
-                           messages=info["messages"], calls=info["calls"], in_contacts=info["contact"])
-    communities = (networkx.algorithms.community.louvain_communities(graph, weight="weight", seed=1)
-                   if graph.number_of_edges() else [set(graph.nodes)])
-    group = {node: group_index for group_index, members in enumerate(communities) for node in members}
-    return {
-        "nodes": [{"id": node, **attributes, "group": group.get(node, 0), "degree": graph.degree(node, weight="weight")}
-                  for node, attributes in graph.nodes(data=True)],
-        "edges": [{"source": source, "target": target, **attributes} for source, target, attributes in graph.edges(data=True)],
-        "groups": len(communities),
-    }
+        for key, info in per_phone[phone["id"]].items():
+            if key not in interacting and seen_in[key] < 2:
+                continue
+            contacts.setdefault(key, {"id": f"c{key}", "kind": "contact", "key": key, "labels": set(), "phones": 0,
+                                      "interactions": 0})
+            contact = contacts[key]
+            contact["labels"].update(info["labels"])
+            contact["phones"] += 1
+            contact["interactions"] += info["messages"] + info["calls"]
+            edges.append({"source": f"p{phone['id']}", "target": f"c{key}", "messages": info["messages"], "calls": info["calls"],
+                          "in_contacts": info["contact"], "weight": info["messages"] + 3 * info["calls"] + (1 if info["contact"] else 0)})
+    for contact in contacts.values():
+        names = sorted(label for label in contact.pop("labels") if not GENERIC_CONTACT_LABEL.match(analysis.strip_pl(label.strip())))
+        contact["label"] = names[0] if names else f"…{contact['key'][-6:]}"
+        contact["names"] = names[:4]
+        contact["shared"] = contact["phones"] > 1
+        nodes.append(contact)
+    for link in direct:
+        edges.append({"source": f"p{link['phone_a']}", "target": f"p{link['phone_b']}", "direct": True, "messages": link["count"],
+                      "calls": 0, "weight": link["count"], "examples": link["examples"]})
+    return {"nodes": nodes, "edges": edges, "direct": direct, "skipped_service": sorted(skipped)[:20],
+            "shared": sum(1 for contact in contacts.values() if contact["shared"])}

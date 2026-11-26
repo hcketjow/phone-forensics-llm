@@ -189,7 +189,6 @@ dialog#modal::backdrop { background: rgba(10, 14, 20, .45); }
 .topic-texts { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow-y: auto; }
 .topic-text { padding: 6px 8px; border-left: 3px solid var(--line); background: var(--bg); border-radius: 4px; white-space: pre-wrap; }
 .network-box { padding: 0; overflow: hidden; }
-svg.network { width: 100%; height: 520px; display: block; }
 .net-label { font-size: 11px; fill: var(--text); paint-order: stroke; stroke: var(--panel); stroke-width: 3px; }
 .net-label.phone { font-weight: 700; font-size: 12px; }
 
@@ -235,3 +234,19 @@ dialog#modal:has(.add-phone) { width: min(640px, calc(100vw - 32px)); }
 .phone-progress .steps span.current { color: var(--accent); font-weight: 600; }
 .phone-progress .steps span.current::before { content: "● "; }
 .dropzone:focus { outline: none; border-color: var(--accent); }
+
+svg.network { width: 100%; display: block; }
+.net-edge { stroke: var(--muted); stroke-opacity: .5; }
+.net-edge.dashed { stroke-dasharray: 4 4; stroke-opacity: .35; }
+.net-direct { stroke: var(--danger); stroke-width: 5; stroke-opacity: .85; }
+.net-direct-label { fill: var(--danger); font-size: 12px; font-weight: 700; paint-order: stroke; stroke: var(--panel); stroke-width: 4px; }
+.net-node.phone circle { fill: var(--text); }
+.net-node.shared circle { fill: var(--warn); stroke: var(--panel); stroke-width: 2; }
+.net-node.own circle { fill: var(--accent); }
+.net-sub { font-size: 11px; fill: var(--muted); }
+.net-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 12px; color: var(--muted); }
+.net-legend .lg { display: inline-block; width: 12px; height: 12px; border-radius: 50%; vertical-align: -2px; margin-right: 4px; }
+.lg.phone { background: var(--text); } .lg.shared { background: var(--warn); } .lg.own { background: var(--accent); }
+.lg.direct { background: var(--danger); border-radius: 2px; height: 4px; width: 18px; vertical-align: 2px; }
+.lg.dashed { border-top: 2px dashed var(--muted); border-radius: 0; height: 0; width: 18px; vertical-align: 3px; }
+.direct-card { border-left: 4px solid var(--danger); }

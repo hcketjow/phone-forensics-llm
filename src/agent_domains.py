@@ -39,6 +39,9 @@ LOCATIONS = Domain(
     mention_require=r"[A-ZĄĆĘŁŃÓŚŹŻ]|\d",
     mention_allow=r"(?i)^(siłowni\w*|siłownię|gym)$",
     artifacts=True,
+    verify_label="miejsca związane z użytkownikiem (pozycje, wizyty, miejsca zapisane lub wyszukane przez niego)",
+    verify=("Czy rekordy to miejsca, w których był użytkownik lub urządzenie, albo miejsca przez niego zapisane lub "
+            "wyszukane, a nie słownik nazw geograficznych, lista miast lub krajów wbudowana w aplikację?"),
 )
 
 PEOPLE = Domain(
@@ -68,6 +71,9 @@ PEOPLE = Domain(
     mention_reject=(r"(?i)^(pan|pani|profesor\w*|doktor\w*|szef\w*|mama|mamcia|tata|córeczk\w*|syn\w*|"
                     r"brat\w*|siostr\w*|kolega|koleżank\w*|chłopak\w*|dziewczyn\w*|mała|mały|kochanie|ex|były|była|"
                     r"friend|mom|dad|boyfriend|girlfriend)$"),
+    verify_label="osoby lub konta związane z użytkownikiem (kontakty, rozmówcy, jego konta)",
+    verify=("Czy rekordy to osoby, z którymi kontaktował się użytkownik, albo jego własne konta, a nie słownik nazw, "
+            "lista przykładowa, adresy serwisowe ani dane wbudowane w aplikację?"),
 )
 
 

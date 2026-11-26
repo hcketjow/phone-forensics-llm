@@ -18,6 +18,7 @@ OCR_LANGUAGES = "pol+eng"
 MIN_CONFIDENCE = 70
 MIN_SIDE_PX = 64
 UPSCALE_BELOW_PX = 1000
+DOWNSCALE_ABOVE_PX = 2400
 OCR_TIMEOUT_S = 60
 INSTALL_HINT = "sudo apt install tesseract-ocr tesseract-ocr-pol"
 WORD = re.compile(r"[^\W_]{2,}|\d{2,}")
@@ -52,6 +53,9 @@ def prepared_image(image_path, folder):
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     if max(height, width) < UPSCALE_BELOW_PX:
         gray = cv2.resize(gray, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    elif max(height, width) > DOWNSCALE_ABOVE_PX:
+        scale = DOWNSCALE_ABOVE_PX / max(height, width)
+        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     path = os.path.join(folder, "ocr.png")
     cv2.imwrite(path, gray)
     return path
@@ -110,11 +114,13 @@ def run(database_path, redo=False):
                 text = read_text(image_path) if image_path else None
             except (OSError, subprocess.SubprocessError) as error:
                 print(f"    OCR błąd {path}: {error}")
-                text = None
+                db.execute("UPDATE image_analysis SET ocr_model = ? WHERE rowid = ?", (f"{model}: błąd {error}"[:300], rowid))
+                db.commit()
+                continue
             db.execute("UPDATE image_analysis SET ocr_text = ?, ocr_model = ? WHERE rowid = ?", (text or "", model, rowid))
             with_text += bool(text)
+            db.commit()
             if number % 50 == 0:
-                db.commit()
                 print(f"  OCR: {number}/{len(rows)} obrazów, z tekstem {with_text}")
         db.commit()
         print(f"  OCR: przetworzono {len(rows)} obrazów, tekst znaleziono na {with_text}")
