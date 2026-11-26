@@ -104,7 +104,8 @@ def translate_table(database_connection, translator, table, text_column):
         "AND TRIM(" + text_column + ") != ''",
         (translator.model_name,),
     ).fetchall()
-    for row_id, text in rows:
+    for index, (row_id, text) in enumerate(rows, 1):
+        print(f"  [postęp] tłumaczenie {table} {index}/{len(rows)}")
         try:
             translated = translator.tlumacz(text)
             database_connection.execute(

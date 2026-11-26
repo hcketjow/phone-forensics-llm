@@ -36,6 +36,8 @@ def connect():
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys = ON")
     db.executescript(SCHEMA)
+    if "progress" not in {row[1] for row in db.execute("PRAGMA table_info(phones)")}:
+        db.execute("ALTER TABLE phones ADD COLUMN progress REAL DEFAULT 0")
     return db
 
 
@@ -110,7 +112,7 @@ def add_phone(case_id, name, source_path, extraction_root=None, db_path=None, st
 
 def update_phone(phone_id, **fields):
     allowed = {"name", "relation", "note", "status", "stage", "log_path", "error", "db_path", "finished_at",
-               "extraction_root"}
+               "extraction_root", "progress"}
     for key, value in fields.items():
         if key in allowed:
             if key == "relation" and value not in RELATIONS:

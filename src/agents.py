@@ -5,7 +5,6 @@ import re
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 from datetime import datetime
 
 import requests
@@ -15,14 +14,21 @@ except ImportError:
     reverse_geocoder = None
 
 from adapters import (BIELIK_MODEL, EXTRACTION_DIR, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, OLLAMA_WORKERS,
-                      PROJECT_DIR, RESULTS_DIR, TOKEN)
+                      PROJECT_DIR, RESULTS_DIR)
+import agent_clusters
+from agent_coverage import coverage, print_report
+from agent_domains import DOMAINS
+from agent_fields import (CLEANERS, fallback_time, COLUMN_MIN_VALID, COORDS, EMBEDDED_COORDS, clean_coordinates, clean_email,
+                          clean_label, clean_phone, clean_text, decoded, embedded_coordinates, meaningful,
+                          normalized)
+from content_profile import describe, forced_domains, profile_catalog
 from geo import device_zone, plausible_point
 from ollama_env import as_messages, estimate_tokens, request_ctx, was_truncated
 from timeutil import to_utc
 from translation import newest_db
 
 RULES_PATH = os.path.join(PROJECT_DIR, "prompts", "agent_rules.md")
-TRIAGE_BATCH = 20
+TRIAGE_BATCH = 10
 TRIAGE_TOKENS = 2200
 SAMPLE_RECORDS = 5
 SAMPLE_VALUE_CHARS = 100
@@ -35,14 +41,11 @@ TEXT_ITEM_CHARS = 600
 MAX_ANSWER_TOKENS = 2048
 LLM_TIMEOUT_S = 300
 RELIABILITY = ["wysoka", "średnia", "niska"]
-PLACEHOLDERS = {"", "null", "none", "unknown", "undefined", "nan", "n/a", "-", "0", "0.0", "default"}
-EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}")
-COORDS = re.compile(r"(-?\d{1,2}\.\d{3,})\s*[,;]\s*(-?\d{1,3}\.\d{3,})")
-
 TEXT_SOURCES = (
     ("messages", "time_utc", "source", ("body", "translated_text"), "contact"),
     ("transcriptions", "file_time_utc", "app", ("text", "translated_text"), None),
     ("calendar_events", "start_utc", "calendar", ("title", "location", "description"), None),
+    ("image_analysis", "COALESCE(taken_utc, file_time_utc)", "app", ("ocr_text",), None),
     ("searches", "time_utc", "browser", ("term",), None),
     ("browser_history", "time_utc", "browser", ("title",), None),
 )
@@ -61,117 +64,16 @@ def locality_names(points):
             for place in reverse_geocoder.search(points, mode=1)]
 
 
+def address_column(records, column):
+    values = [str(record.get(column)) for _, record in records if meaningful(record.get(column))]
+    real = sum(1 for value in values if "@" in value or len(re.sub(r"\D", "", value)) >= 7)
+    return bool(values) and real / len(values) >= COLUMN_MIN_VALID
+
+
 def system_sender(sender):
     if sender is None or not str(sender).strip():
         return False
     return len(re.sub(r"\D", "", str(sender).split("@")[0])) < 7
-
-
-@dataclass(frozen=True)
-class Field:
-    name: str
-    kind: str
-    description: str
-
-
-@dataclass(frozen=True)
-class Domain:
-    name: str
-    goal: str
-    fields: tuple
-    required_any: tuple
-    hard_groups: tuple
-    keywords: tuple
-    strong_keywords: tuple
-    mention_goal: str
-    mention_field: str
-    mention_roles: tuple = ()
-    mention_value: str = ""
-    mention_reject: str = ""
-    mention_require: str = ""
-    mention_allow: str = ""
-    artifacts: bool = False
-
-    @property
-    def table(self):
-        return f"agent_{self.name}"
-
-    @property
-    def output_fields(self):
-        return [field for field in self.fields if field.kind != "time"]
-
-
-LOCATIONS = Domain(
-    name="lokalizacje",
-    goal=("danych o położeniu użytkownika lub urządzenia: współrzędnych GPS, nazw odwiedzanych, zapisanych "
-          "lub wyszukiwanych miejsc, adresów, a także sieci Wi-Fi i stacji bazowych wskazujących miejsce"),
-    fields=(
-        Field("time", "time", "czas, w którym urządzenie było w miejscu albo miejsce zostało zapisane"),
-        Field("latitude", "latitude", "szerokość geograficzna"),
-        Field("longitude", "longitude", "długość geograficzna"),
-        Field("accuracy_m", "number", "dokładność pozycji w metrach"),
-        Field("place", "label", "nazwa miejsca"),
-        Field("address", "label", "adres"),
-        Field("network", "text", "SSID lub BSSID sieci Wi-Fi albo identyfikator komórki sieci"),
-    ),
-    required_any=(("latitude", "longitude"), ("place",), ("address",), ("network",)),
-    hard_groups=(("latitude", "longitude"),),
-    keywords=("latitude", "longitude", "lat", "lng", "lon", "geo", "geohash", "locat", "place", "address",
-              "addr", "street", "city", "venue", "gps", "coord", "ssid", "bssid", "cellid", "geofence"),
-    strong_keywords=("latitude", "longitude", "lat", "lng", "geo", "geohash", "gps", "coord", "bssid",
-                     "geofence"),
-    mention_goal="nazwy miejsc, adresy, współrzędne i opisy położenia (np. 'jestem pod dworcem')",
-    mention_field="place",
-    mention_roles=(
-        ("użytkownik jest lub był w tym miejscu", "średnia"),
-        ("plan, spotkanie lub cel podróży użytkownika", "niska"),
-        ("miejsce związane z inną osobą (rozmówcą, rodziną)", "niska"),
-        ("ogólna wzmianka (wiadomości, temat rozmowy, reklama)", None),
-    ),
-    mention_value="wyłącznie nazwa miejsca, adres lub współrzędne – nie czas, nie termin, nie osoba",
-    mention_reject=(r"(?i)^(w\s+|we\s+|o\s+|na\s+)?(poniedziałek|wtorek|środ|czwart|piąt|sobot|niedziel|weekend|"
-                    r"jutro|dziś|dzisiaj|wczoraj|rano|wieczor|wieczór|po\s+pracy|godzin|\d{1,2}[:.]\d{2})"
-                    r"|^(miasto|miasta|mieście|dom|domu|praca|pracy|ulica|ulicy|ulice|tam|tu|tutaj|city|home|work|"
-                    r"here|there)$"
-                    r"|^(to|ta|ten|tej|tym|tę|tego|te|tamt\w+|jakie\w*|jakiś|jakaś|this|that|some)\s"
-                    r"|^(restaurac\w+|restaurant|uczelni\w*|university|uniwersytet\w*|szkoł\w+|szkole|school|"
-                    r"impre\w+|party|kawiarni\w*|cafe|café|bar|sklep\w*|shop|store|miejsc\w*|place|location|"
-                    r"lokal\w*|mieszkani\w*|apartment|hotel\w*|przyjaci\w+|znajom\w+|friend\w*)$"),
-    mention_require=r"[A-ZĄĆĘŁŃÓŚŹŻ]|\d",
-    mention_allow=r"(?i)^(siłowni\w*|siłownię|gym)$",
-    artifacts=True,
-)
-
-PEOPLE = Domain(
-    name="osoby",
-    goal=("danych identyfikujących osoby, z którymi kontaktował się użytkownik, oraz konta samego "
-          "użytkownika: imion i nazwisk, numerów telefonów, adresów e-mail, nazw w komunikatorach"),
-    fields=(
-        Field("time", "time", "czas kontaktu albo utworzenia wpisu"),
-        Field("name", "label", "imię, nazwisko lub nazwa wyświetlana osoby"),
-        Field("phone", "phone", "numer telefonu"),
-        Field("email", "email", "adres e-mail"),
-        Field("handle", "handle", "login, nazwa użytkownika albo identyfikator w komunikatorze (np. JID)"),
-    ),
-    required_any=(("name",), ("phone",), ("email",), ("handle",)),
-    hard_groups=(("phone",), ("email",)),
-    keywords=("phone", "email", "mail", "jid", "contact", "displayname", "sender", "recipient",
-              "participant", "nick", "nickname", "username"),
-    strong_keywords=("email", "jid", "displayname", "nickname", "username", "phonenumber"),
-    mention_goal="imiona, nazwiska, pseudonimy, numery telefonów i adresy e-mail osób",
-    mention_field="name",
-    mention_roles=(
-        ("rozmówca lub kontakt użytkownika", "średnia"),
-        ("osoba wspomniana w rozmowie", "niska"),
-        ("ogólna wzmianka (osoba publiczna, reklama, stopka)", None),
-    ),
-    mention_value="imię, nazwisko, pseudonim, numer telefonu lub e-mail – nie sama rola, zawód ani relacja",
-    mention_reject=(r"(?i)^(pan|pani|profesor\w*|doktor\w*|szef\w*|mama|mamcia|tata|córeczk\w*|syn\w*|"
-                    r"brat\w*|siostr\w*|kolega|koleżank\w*|chłopak\w*|dziewczyn\w*|mała|mały|kochanie|ex|były|była|"
-                    r"friend|mom|dad|boyfriend|girlfriend)$"),
-)
-
-DOMAINS = {domain.name: domain for domain in (LOCATIONS, PEOPLE)}
 
 
 class OllamaJSON:
@@ -223,88 +125,6 @@ class OllamaJSON:
         raise RuntimeError(f"model nie odpowiedział poprawnie po {self.retries} próbach: {last_error}")
 
 
-def clean_text(value, limit=300):
-    if value is None or isinstance(value, (dict, list, bytes)):
-        return None
-    text = re.sub(r"\s+", " ", str(value)).strip()
-    if text.lower() in PLACEHOLDERS or not re.search(r"[^\W_]", text) or TOKEN.fullmatch(text):
-        return None
-    return text[:limit]
-
-
-HEX_LIKE = re.compile(r"(?=.*\d)[0-9A-Fa-f.\- ]{8,}")
-COLUMN_MIN_VALID = 0.35
-
-
-def clean_label(value):
-    text = clean_text(value, limit=1000)
-    if not text or len(re.findall(r"[^\W\d_]", text)) < 2 or HEX_LIKE.fullmatch(text):
-        return None
-    if len(text) > 100 or len(text.split()) > 8:
-        return None
-    if re.fullmatch(r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+", text):
-        return None
-    if re.search(r"[?!…]|[\U0001F300-\U0001FAFF\u2600-\u27BF]", text):
-        return None
-    return text
-
-
-def clean_handle(value):
-    text = clean_text(value, limit=1000)
-    if not text or len(text) > 100 or " " in text:
-        return None
-    if text.isupper() and not re.search(r"[\d@]", text):
-        return None
-    return text if re.search(r"[^\W\d_]|@", text) or len(re.sub(r"\D", "", text)) >= 7 else None
-
-
-def clean_number(value):
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return number if number == number else None
-
-
-def clean_phone(value):
-    text = clean_text(value)
-    if not text:
-        return None
-    number = text.split("@")[0].strip()
-    if not re.fullmatch(r"[\d\s+()\-./]{7,25}", number):
-        return None
-    digits = re.sub(r"\D", "", number)
-    return text if 7 <= len(digits) <= 15 else None
-
-
-MESSENGER_DOMAINS = ("s.whatsapp.net", "g.us", "lid", "broadcast", "newsletter", "c.us")
-
-
-def clean_email(value):
-    text = clean_text(value)
-    if not text or not EMAIL.fullmatch(text):
-        return None
-    domain = text.rsplit("@", 1)[1].lower()
-    return None if any(domain == messenger_domain or domain.endswith("." + messenger_domain) for messenger_domain in MESSENGER_DOMAINS) else text
-
-
-def clean_coordinates(latitude, longitude):
-    latitude, longitude = clean_number(latitude), clean_number(longitude)
-    if latitude is None or longitude is None:
-        return None, None
-    for divisor in (1, 1e6, 1e7):
-        scaled_latitude, scaled_longitude = latitude / divisor, longitude / divisor
-        if -90 <= scaled_latitude <= 90 and -180 <= scaled_longitude <= 180:
-            if abs(scaled_latitude) < 1e-6 and abs(scaled_longitude) < 1e-6:
-                return None, None
-            return round(scaled_latitude, 7), round(scaled_longitude, 7)
-    return None, None
-
-
-CLEANERS = {"time": to_utc, "number": clean_number, "text": clean_text, "label": clean_label,
-            "handle": clean_handle, "phone": clean_phone, "email": clean_email}
-
-
 def build_row(domain, mapping, record, hard_only=False):
     row = {}
     for field in domain.fields:
@@ -315,9 +135,15 @@ def build_row(domain, mapping, record, hard_only=False):
     latitude = next((field.name for field in domain.fields if field.kind == "latitude"), None)
     longitude = next((field.name for field in domain.fields if field.kind == "longitude"), None)
     if latitude and longitude:
-        row[latitude], row[longitude] = (
-            clean_coordinates(record.get(mapping.get(latitude)), record.get(mapping.get(longitude)))
-            if mapping.get(latitude) and mapping.get(longitude) else (None, None))
+        lat_column, lon_column = mapping.get(latitude), mapping.get(longitude)
+        if lat_column and lat_column == lon_column:
+            row[latitude], row[longitude] = embedded_coordinates(record.get(lat_column))
+        elif lat_column and lon_column:
+            row[latitude], row[longitude] = clean_coordinates(record.get(lat_column), record.get(lon_column))
+        else:
+            row[latitude], row[longitude] = None, None
+    if "time" in row and row["time"] is None:
+        row["time"] = fallback_time(record, mapping.get("time"))
     if hard_only:
         hard = {name for group in domain.hard_groups for name in group}
         row = {field_name: (value if field_name in hard or field_name == "time" else None) for field_name, value in row.items()}
@@ -360,18 +186,6 @@ def resolve_column(value, available):
         if candidate in available:
             return candidate
     return None
-
-
-def meaningful(value):
-    if value is None or isinstance(value, (dict, list, bytes)):
-        return False
-    if isinstance(value, (int, float)):
-        return value != 0
-    return str(value).strip().lower() not in PLACEHOLDERS
-
-
-def normalized(text):
-    return re.sub(r"\s+", " ", str(text or "")).strip().casefold()
 
 
 def source_sentence(text, value):
@@ -426,11 +240,16 @@ def render_value(value):
     if isinstance(value, dict) and "blob_bytes" in value:
         strings = [string[:40] for string in value.get("strings", [])[:2]]
         return f"<blob {value['blob_bytes']} B{': ' + ' | '.join(strings) if strings else ''}>"
-    text = json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else str(value)
-    return text if len(text) <= SAMPLE_VALUE_CHARS else text[:SAMPLE_VALUE_CHARS] + "…"
+    text = json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else decoded(value)
+    if len(text) <= SAMPLE_VALUE_CHARS:
+        return text
+    focus = EMBEDDED_COORDS.search(text)
+    if focus and focus.start() > SAMPLE_VALUE_CHARS - 40:
+        return text[:40] + " … " + text[focus.start() - 20:focus.start() + SAMPLE_VALUE_CHARS - 20] + "…"
+    return text[:SAMPLE_VALUE_CHARS] + "…"
 
 
-def render_sample(keywords, records, key_value):
+def render_sample(keywords, records, key_value, priority_rows=()):
     if key_value:
         merged = records[0][1]
         keys = sorted(merged, key=lambda key: not any(keyword in key.lower() for keyword in keywords))
@@ -439,8 +258,9 @@ def render_sample(keywords, records, key_value):
         return sum(1 for key, value in record.items() if any(keyword in key.lower() for keyword in keywords)
                    and value not in (None, "", 0, 0.0, "0") and not isinstance(value, dict))
     best = sorted(range(len(records)), key=lambda index: -meaningful(records[index][1]))[:SAMPLE_RECORDS // 2 + 1]
+    hits = [index for index in priority_rows if index < len(records)][:SAMPLE_RECORDS // 2 + 1]
     step = max(1, len(records) // SAMPLE_RECORDS)
-    chosen = list(dict.fromkeys(best + list(range(0, len(records), step))))[:SAMPLE_RECORDS]
+    chosen = list(dict.fromkeys(hits + best + list(range(0, len(records), step))))[:SAMPLE_RECORDS]
     lines = []
     for _, record in (records[index] for index in sorted(chosen)):
         text = "; ".join(f"{key}={render_value(value)}" for key, value in record.items() if value not in (None, ""))
@@ -458,7 +278,7 @@ class DomainAgent:
 
 
     def prepare_tables(self, use_tables=True, use_texts=True):
-        fields = ", ".join(f"{field.name} REAL" if field.kind in ("latitude", "longitude", "number") else field.name
+        fields = ", ".join(f"{field.name} REAL" if field.kind in ("latitude", "longitude", "number", "duration") else field.name
                            for field in self.domain.output_fields)
         ensure_decisions_table(self.db)
         partial = (use_tables != use_texts) and table_exists(self.db, self.domain.table)
@@ -514,7 +334,9 @@ class DomainAgent:
         if key in self.seen:
             return False
         self.seen.add(key)
-        self.db.execute(f"INSERT INTO {self.domain.table} VALUES ({', '.join('?' * (len(values) + 10))})", (
+        names = ["time_utc", *[field.name for field in self.domain.output_fields], "category", "reliability", "reason",
+                 "quote", "found_by", "app", "source", "artifact", "model"]
+        self.db.execute(f"INSERT INTO {self.domain.table} ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})", (
             time_utc, *values, category, reliability, reason, quote, found_by, app, source, artifact,
             model or self.llm.model_name))
         return True
@@ -579,7 +401,7 @@ class DomainAgent:
         kinds = {field.name: field.kind for field in self.domain.fields}
         kept, dropped = dict(mapping), {}
         for name, column in mapping.items():
-            if kinds.get(name) not in ("label", "handle", "phone", "email"):
+            if kinds.get(name) not in VALIDATED_KINDS:
                 continue
             values = [record.get(column) for _, record in records if meaningful(record.get(column))]
             if not values:
@@ -595,10 +417,17 @@ class DomainAgent:
         mapping, dropped = self.check_columns(answer["mapping"], records)
         answer = {**answer, "mapping": mapping}
         details = {"selected_by": why, "mapping": answer["mapping"], "category": answer.get("category"),
+                   "reliability": answer.get("reliability"),
                    "model_decision": answer.get("decision"), "model_reason": answer.get("reason"),
                    **({"second_opinion": True} if answer.get("second_opinion") else {}),
                    **({"dropped_columns": dropped} if dropped else {})}
         model_keeps = answer.get("decision") == "zapisz"
+        noise_label = NOISE_CATEGORY.search(f"{answer.get('category') or ''} {answer.get('reason') or ''}")
+        if model_keeps and noise_label:
+            model_keeps = False
+            details["noise_category"] = noise_label.group(0)
+            answer = {**answer, "decision": "szum",
+                      "reason": f"model opisał dane jako „{answer.get('category')}” – to szum ({answer.get('reason')})"}
         if not answer["mapping"]:
             reason = answer.get("reason") or "brak kolumn z danymi dziedziny"
             self.decide("tabela", table["copy_table"], table["app"], "szum", reason, details)
@@ -610,7 +439,15 @@ class DomainAgent:
                   "ale rekord przeszedł walidację wartości")
         saved = rejected = 0
         source = f"{os.path.basename(table['db_file'])} / {table['original_table']}"
+        senders = [column for column in (answer["mapping"][name] for name in self.domain.sender_fields
+                                         if name in answer["mapping"]) if address_column(records, column)]
+        system_rows = 0
         for artifact, record in records:
+            if senders and (any(system_sender(record.get(column)) for column in senders)
+                            or not any(meaningful(record.get(column)) for column in senders)):
+                system_rows += 1
+                rejected += 1
+                continue
             row = build_row(self.domain, answer["mapping"], record, hard_only=not model_keeps)
             if row is None:
                 rejected += 1
@@ -619,6 +456,8 @@ class DomainAgent:
                 saved += 1
             else:
                 rejected += 1
+        if system_rows:
+            details["system_senders"] = system_rows
         if saved:
             decision = "zapisano" if model_keeps else "zapisano mimo oceny modelu (niska)"
         else:
@@ -830,7 +669,19 @@ def token_batches(items, render, max_items, max_tokens):
 
 DECISION_COLUMNS = ("run_at", "domain", "stage", "copied_table", "db_file", "original_table", "text_batch", "app",
                     "decision", "reason", "details", "rows_saved", "rows_rejected", "model")
-TABLE_STAGES = ("selekcja", "tabela")
+TABLE_STAGES = ("selekcja", "tabela", "weryfikacja")
+FTS_SUFFIXES = ("_content", "_segments", "_segdir", "_docsize", "_stat", "_config", "_data", "_idx")
+VERIFY_SAMPLE = 5
+NOISE_KINDS = {
+    "konfiguracja lub ustawienia": "parametry, flagi, listy dozwolonych",
+    "pamięć podręczna, indeks lub kopia danych": "cache, indeksy wyszukiwania, bufory",
+    "telemetria, logi lub statystyki": "zdarzenia diagnostyczne wysyłane do producenta",
+    "lista lub katalog (np. aplikacji, kont, plików wbudowanych)": "spis rzeczy bez działań użytkownika w czasie",
+    "zasoby aplikacji (ikony, naklejki, szablony, prognozy)": "treści dostarczone przez aplikację",
+    "przewidywania lub podpowiedzi systemu": "co system przewiduje, nie co użytkownik zrobił",
+}
+NOISE_CATEGORY = re.compile(r"(?i)konfiguracj|ustawie[nń]|eksperyment|pami[eę][cć] podr|cache|telemetr|statystyk|diagnosty|token|synchronizacj|słownik|zasob")
+VALIDATED_KINDS = ("label", "handle", "phone", "email", "body", "url", "package", "mac", "path")
 
 
 def ensure_decisions_table(db):
@@ -882,8 +733,10 @@ def joint_system(rules, agents):
     return f"{rules}\n\nSzukasz jednocześnie danych z kilku dziedzin:\n{goals}"
 
 
-def inspect_joint(llm, rules, agents, table, records):
+def inspect_joint(llm, rules, agents, table, records, profile=None):
     key_value = table["kind"].startswith("key-value")
+    priority = sorted({index for rows in (profile or {}).get("rows", {}).values() for index in rows})
+    content = describe(profile)
     keywords = tuple(keyword for agent in agents for keyword in agent.domain.keywords)
     domains = "\n".join(
         f"- {agent.domain.name} – pola: " + "; ".join(f"{field.name} ({field.description})" for field in agent.domain.fields)
@@ -892,12 +745,15 @@ def inspect_joint(llm, rules, agents, table, records):
         f"Tabela: {table['app'] or 'system'} / {os.path.basename(table['db_file'])} / "
         f"{table['original_table']}\nLiczba rekordów: {table['records']}\n"
         f"Rodzaj: {table['kind']}; zakres czasu: {table['oldest_utc'] or '?'} – {table['newest_utc'] or '?'}\n"
-        f"{'Pary klucz = wartość' if key_value else 'Kolumny: ' + table['columns']}\n\n"
-        f"{'Zawartość' if key_value else 'Przykładowe rekordy'}:\n{render_sample(keywords, records, key_value)}\n\n"
+        f"{'Pary klucz = wartość' if key_value else 'Kolumny: ' + table['columns']}\n"
+        f"{'Wykryte w treści: ' + content + chr(10) if content else ''}\n"
+        f"{'Zawartość' if key_value else 'Przykładowe rekordy'}:\n{render_sample(keywords, records, key_value, priority)}\n\n"
         "Oceń tabelę osobno dla każdej dziedziny. decision: \"zapisz\", jeśli tabela zawiera dane tej "
         "dziedziny dotyczące użytkownika lub urządzenia, inaczej \"szum\". reason: jedno krótkie zdanie. "
         "category: krótko rodzaj danych, np. \"lokalizacja udostępniona w czacie\". mapping: dla każdego "
-        f"pola dokładna nazwa {'klucza' if key_value else 'kolumny'}, z której należy je odczytać, albo pusty napis.\n"
+        f"pola dokładna nazwa {'klucza' if key_value else 'kolumny'}, z której należy je odczytać, albo pusty napis. "
+        "Jeśli obie współrzędne są zapisane razem w jednej kolumnie tekstowej (np. JSON), wpisz tę samą kolumnę "
+        "dla latitude i longitude. Pole direction to kolumna z kierunkiem albo kodem typu (np. type, from_me).\n"
         f"Dziedziny:\n{domains}")
     names = [agent.domain.name for agent in agents]
     schema = {"type": "object", "required": names,
@@ -906,14 +762,15 @@ def inspect_joint(llm, rules, agents, table, records):
     for count in (3, 1):
         if estimate_tokens(system) + estimate_tokens(prompt) + 1100 <= getattr(llm, "num_ctx", AGENT_NUM_CTX):
             break
-        prompt = prompt.replace(render_sample(keywords, records, key_value),
-                                render_sample(keywords, records[:count] if not key_value else records, key_value)[:3000])
+        sample = render_sample(keywords, records, key_value, priority)
+        prompt = prompt.replace(sample, "\n".join(sample.split("\n")[:count])[:3000])
     answer = llm.ask(system, prompt, schema)
     available = set(records[0][1]) if key_value else {column.strip() for column in table["columns"].split(",")}
     return {agent.domain.name: agent.clean_answer(answer.get(agent.domain.name), available) for agent in agents}
 
 
-def process_candidates(db, llm, rules, agents, candidates, max_tables=None, workers=1):
+def process_candidates(db, llm, rules, agents, candidates, max_tables=None, workers=1, profiles=None):
+    profiles = profiles or {}
     by_name = {agent.domain.name: agent for agent in agents}
     order, wanted = [], {}
     for name, found in candidates.items():
@@ -955,10 +812,13 @@ def process_candidates(db, llm, rules, agents, candidates, max_tables=None, work
     def ask(job):
         table, records, active = job
         try:
-            answers = inspect_joint(llm, rules, active, table, records)
-            doubtful = [agent for agent in active if not answers[agent.domain.name]["mapping"] and agent.keyword_hit(table)]
+            profile = profiles.get(table["copy_table"])
+            answers = inspect_joint(llm, rules, active, table, records, profile)
+            forced = forced_domains(profile)
+            doubtful = [agent for agent in active if not answers[agent.domain.name]["mapping"]
+                        and (agent.keyword_hit(table) or agent.domain.name in forced)]
             if doubtful:
-                second = inspect_joint(llm, rules, doubtful, table, records)
+                second = inspect_joint(llm, rules, doubtful, table, records, profile)
                 for agent in doubtful:
                     if second[agent.domain.name]["mapping"]:
                         answers[agent.domain.name] = {**second[agent.domain.name], "second_opinion": True}
@@ -983,15 +843,120 @@ def process_candidates(db, llm, rules, agents, candidates, max_tables=None, work
             db.commit()
 
 
-def select_shared(llm, agents, rules, tables, workers=1):
+def fts_tables(tables):
+    names = {(table["db_file"], table["original_table"]): table["copy_table"] for table in tables}
+    shadows = {}
+    for (db_file, name), copy_table in names.items():
+        for suffix in FTS_SUFFIXES:
+            if name.endswith(suffix) and (db_file, name[:-len(suffix)]) in names:
+                shadows.setdefault((db_file, name[:-len(suffix)]), []).append(copy_table)
+    found = {copy_table for (db_file, name), copy_table in names.items() if re.search(r"(?i)(^|_)fts\d*(_|v\d|$)", name)}
+    for base, members in shadows.items():
+        if len(members) >= 2 or re.search(r"(?i)fts", base[1]):
+            found.update(members)
+            found.add(names[base])
+    return found
+
+
+def skip_fts(agents, tables):
+    skipped = fts_tables(tables)
+    for table in tables:
+        if table["copy_table"] in skipped:
+            for agent in agents:
+                agent.decide("selekcja", table["copy_table"], table["app"], "pominięta",
+                             "indeks pełnotekstowy – kopia danych z innej tabeli tej samej bazy")
+    print(f"  pominięto {len(skipped)} tabel indeksów pełnotekstowych (kopie innych tabel)")
+    return [table for table in tables if table["copy_table"] not in skipped], skipped
+
+
+def valid_rows_condition(domain):
+    def column(name):
+        return "time_utc" if name == "time" else name
+    return " OR ".join("(" + " AND ".join(f"{column(name)} IS NOT NULL" for name in group) + ")"
+                       for group in domain.required_any)
+
+
+def clean_saved(db, agents, skipped_tables):
+    catalog = {row[0]: f"{os.path.basename(row[1])} / {row[2]}"
+               for row in db.execute("SELECT copy_table, db_file, original_table FROM table_catalog")}
+    sources = {catalog[table] for table in skipped_tables if table in catalog}
+    for agent in agents:
+        table = agent.domain.table
+        removed_fts = db.execute(f"DELETE FROM {table} WHERE found_by = 'tabela' AND source IN "
+                                 f"({', '.join('?' * len(sources))})", tuple(sources)).rowcount if sources else 0
+        removed_time = db.execute(f"DELETE FROM {table} WHERE found_by = 'tabela' AND NOT "
+                                  f"({valid_rows_condition(agent.domain)})").rowcount
+        if removed_fts or removed_time:
+            print(f"  {table}: usunięto {removed_fts} rekordów z indeksów pełnotekstowych, "
+                  f"{removed_time} bez wymaganych pól (np. czasu)")
+    db.commit()
+
+
+def verify_saved(db, llm, rules, agents):
+    for agent in [agent for agent in agents if agent.domain.verify]:
+        domain = agent.domain
+        kinds = [*NOISE_KINDS, domain.verify_label]
+        schema = {"type": "object", "required": ["opis", "kind"],
+                  "properties": {"opis": {"type": "string", "maxLength": 200}, "kind": {"type": "string", "enum": kinds}}}
+        options = "\n".join([f"- {kind} – {hint}" for kind, hint in NOISE_KINDS.items()]
+                            + [f"- {domain.verify_label} – tylko jeśli rekordy są śladem działań samego użytkownika"])
+        columns = dict(db.execute("SELECT copy_table, columns FROM table_catalog"))
+        decisions = db.execute("""SELECT copied_table, db_file, original_table, app FROM agent_decisions
+                                  WHERE domain = ? AND stage = 'tabela' AND decision LIKE 'zapisano%'""",
+                               (domain.name,)).fetchall()
+        names = [field.name for field in domain.output_fields]
+        rejected_tables = 0
+        for copied_table, db_file, original_table, app in decisions:
+            source = f"{os.path.basename(db_file or '')} / {original_table}"
+            rows = db.execute(f"SELECT time_utc, {', '.join(names)} FROM {domain.table} "
+                              f"WHERE source = ? AND found_by = 'tabela'", (source,)).fetchall()
+            if not rows:
+                continue
+            step = max(1, len(rows) // VERIFY_SAMPLE)
+            sample = "\n".join("- " + "; ".join(f"{name}={render_value(value)}" for name, value
+                                                 in zip(["time"] + names, row) if value is not None)
+                                for row in rows[::step][:VERIFY_SAMPLE])
+            prompt = (f"Aplikacja: {app or 'system'}\nBaza / tabela: {source}\n"
+                      f"Kolumny: {(columns.get(copied_table) or '')[:300]}\nRekordów: {len(rows)}\n"
+                      f"Przykładowe rekordy:\n{sample}\n\n"
+                      "Najpierw w polu opis napisz jednym zdaniem, czym są te rekordy i kto je tworzy (użytkownik czy "
+                      f"system/aplikacja automatycznie). Potem wybierz kind:\n{options}\n")
+            try:
+                answer = llm.ask(agent.system, prompt, schema)
+            except RuntimeError as error:
+                agent.decide("weryfikacja", copied_table, app, "błąd", str(error))
+                continue
+            if answer.get("kind") == domain.verify_label:
+                agent.decide("weryfikacja", copied_table, app, "potwierdzona", answer.get("opis"), saved=len(rows))
+                continue
+            db.execute(f"DELETE FROM {domain.table} WHERE source = ? AND found_by = 'tabela'", (source,))
+            agent.decide("weryfikacja", copied_table, app, "szum (weryfikacja)", f"{answer.get('kind')}: {answer.get('opis')}",
+                         rejected=len(rows))
+            rejected_tables += 1
+            print(f"  weryfikacja {domain.name} – {app or 'system'} / {original_table}: {answer.get('kind')} "
+                  f"({len(rows)} rek.) – {answer.get('opis')}")
+        print(f"  weryfikacja {domain.name}: {len(decisions)} tabel, odrzucono {rejected_tables}")
+    db.commit()
+
+
+def select_shared(llm, agents, rules, tables, workers=1, profiles=None):
+    profiles = profiles or {}
     groups = structure_groups(tables)
+
+    def content(group):
+        found = {}
+        for table in group:
+            for feature, columns in (profiles.get(table["copy_table"]) or {}).get("columns", {}).items():
+                found.setdefault(feature, set()).update(columns)
+        text = describe({"columns": {feature: sorted(columns)[:3] for feature, columns in found.items()}})
+        return f" | zawartość: {text}" if text else ""
     names = [agent.domain.name for agent in agents]
     verdict = {"type": "object", "required": [*names, "why"], "properties": {
         **{name: {"type": "boolean"} for name in names}, "why": {"type": "string", "maxLength": 80}}}
     system = joint_system(rules, agents)
     chosen = {name: {} for name in names}
     batches = token_batches(groups, lambda group: f"{group[0]['app']} / {group[0]['db_file']} / {group[0]['original_table']}: "
-                                              f"{group[0]['columns'][:250]}", TRIAGE_BATCH, TRIAGE_TOKENS)
+                                              f"{group[0]['columns'][:250]}{content(group)}", TRIAGE_BATCH, TRIAGE_TOKENS)
     print(f"  katalog: {len(tables)} tabel, {len(groups)} unikalnych struktur, {len(batches)} partii")
     calls = []
     for batch in batches:
@@ -1000,10 +965,12 @@ def select_shared(llm, agents, rules, tables, workers=1):
         listing = "\n".join(
             f"t{index}. {group[0]['app'] or 'system'} / {os.path.basename(group[0]['db_file'])} / {group[0]['original_table']} "
             f"({group[0]['records']} rek.{f', +{len(group) - 1} tabel o tej samej strukturze' if len(group) > 1 else ''}): "
-            f"{group[0]['columns'][:250]}" for index, group in enumerate(batch, 1))
-        prompt = ("Poniżej katalog tabel z telefonu (aplikacja / plik / tabela: kolumny).\n"
+            f"{group[0]['columns'][:250]}{content(group)}" for index, group in enumerate(batch, 1))
+        prompt = ("Poniżej katalog tabel z telefonu (aplikacja / plik / tabela: kolumny | zawartość wykryta w "
+                  "wartościach).\n"
                   f"Dla każdej tabeli ustaw każdą z dziedzin ({', '.join(names)}) na true tylko wtedy, gdy "
-                  "nazwa tabeli lub kolumn wprost wskazuje, że tabela zawiera dane tej dziedziny. false dla "
+                  "nazwa tabeli, kolumn albo wykryta zawartość wprost wskazuje, że tabela zawiera dane tej "
+                  "dziedziny. false dla "
                   "tabel konfiguracji, statystyk, pamięci podręcznej, logów, synchronizacji, eksperymentów, "
                   "słowników i wszystkich, w których temat pojawia się tylko pośrednio.\n"
                   "why: najwyżej 6 słów i tylko wtedy, gdy któraś dziedzina ma true; inaczej pusty napis.\n\n"
@@ -1018,13 +985,16 @@ def select_shared(llm, agents, rules, tables, workers=1):
             for agent in agents:
                 name = agent.domain.name
                 for table in group:
+                    forced = forced_domains(profiles.get(table["copy_table"]))
                     if verdicts.get(name) is True:
                         chosen[name][table["copy_table"]] = (table, f"model: {verdicts.get('why', '')}")
                     elif agent.keyword_hit(table):
                         chosen[name][table["copy_table"]] = (table, "słowa kluczowe w nazwach kolumn")
+                    elif name in forced:
+                        chosen[name][table["copy_table"]] = (table, forced[name])
                     else:
                         agent.decide("selekcja", table["copy_table"], table["app"], "pominięta",
-                                     "ani model, ani słowa kluczowe nie wskazały związku z dziedziną")
+                                     "ani model, ani słowa kluczowe, ani treść nie wskazały związku z dziedziną")
         print(f"  selekcja {number}/{len(batches)}: kandydaci – "
               + ", ".join(f"{name} {len(found)}" for name, found in chosen.items()))
     return {name: list(found.values()) for name, found in chosen.items()}
@@ -1047,18 +1017,27 @@ def run_agents(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, endpoint
         if use_tables and table_exists(db, "table_catalog"):
             print(f"\nSelekcja tabel dla agentów: {', '.join(names)}")
             started = time.monotonic()
-            candidates = select_shared(llm, agents, rules, agents[0].catalog(), workers)
+            catalog, skipped_fts = skip_fts(agents, agents[0].catalog())
+            profiles = profile_catalog(db, catalog)
+            print(f"  profil treści: {sum(1 for profile in profiles.values() if profile['columns'])} tabel z wykrytymi "
+                  f"wartościami w {time.monotonic() - started:.0f} s")
+            candidates = select_shared(llm, agents, rules, catalog, workers, profiles)
             timings.append(("selekcja", time.monotonic() - started))
             print("\nAnaliza kandydatów: " + ", ".join(f"{name} {len(found)}" for name, found in candidates.items()))
             started = time.monotonic()
-            process_candidates(db, llm, rules, agents, candidates, max_tables, workers)
+            process_candidates(db, llm, rules, agents, candidates, max_tables, workers, profiles)
             timings.append(("analiza tabel", time.monotonic() - started))
+            print("\nWeryfikacja zapisanych tabel")
+            started = time.monotonic()
+            clean_saved(db, agents, skipped_fts)
+            verify_saved(db, llm, rules, agents)
+            timings.append(("weryfikacja", time.monotonic() - started))
             for agent in agents:
                 if agent.domain.artifacts:
                     print(f"\nAgent: {agent.domain.name} – artefakty z dekoderów plików binarnych")
                     agent.process_artifacts()
         if use_texts:
-            for agent in agents:
+            for agent in [agent for agent in agents if agent.domain.texts]:
                 print(f"\nAgent: {agent.domain.name} – wzmianki w tekstach")
                 started = time.monotonic()
                 agent.process_texts()
@@ -1073,6 +1052,10 @@ def run_agents(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, endpoint
     finally:
         db.commit()
         db.close()
+    print("\nŁączenie znalezisk (miejsca, tożsamości, duplikaty) i indeks dla Bielika")
+    agent_clusters.run(database_path)
+    print("\nPokrycie względem tabel z adapterów")
+    print_report(coverage(database_path))
 
 
 def run_artifacts_only(database_path, names=tuple(DOMAINS)):
@@ -1098,6 +1081,61 @@ def run_artifacts_only(database_path, names=tuple(DOMAINS)):
         db.close()
 
 
+def reapply_saved(db, agents):
+    catalog = {table["copy_table"]: table for table in agents[0].catalog()}
+    for agent in agents:
+        domain = agent.domain
+        rows = db.execute("""SELECT copied_table, details FROM agent_decisions WHERE domain = ? AND stage = 'tabela'
+                             AND details LIKE '%"mapping": {"%'""", (domain.name,)).fetchall()
+        reliability = dict(db.execute(f"SELECT source, MIN(reliability) FROM {domain.table} WHERE found_by = 'tabela' "
+                                      "GROUP BY source"))
+        db.execute(f"DELETE FROM {domain.table} WHERE found_by = 'tabela'")
+        db.execute("DELETE FROM agent_decisions WHERE domain = ? AND stage IN ('tabela', 'weryfikacja') "
+                   "AND details LIKE '%\"mapping\": {\"%'", (domain.name,))
+        agent.seen = {agent.row_key(row[0], row[1:]) for row in db.execute(
+            f"SELECT time_utc, {', '.join(field.name for field in domain.output_fields)} FROM {domain.table}")}
+        for number, (copied_table, details) in enumerate(rows, 1):
+            table = catalog.get(copied_table)
+            if table is None:
+                continue
+            details = json.loads(details)
+            records = load_records(db, copied_table, table["kind"])
+            if not records:
+                continue
+            source = f"{os.path.basename(table['db_file'])} / {table['original_table']}"
+            answer = {"decision": details.get("model_decision"), "reason": details.get("model_reason"),
+                      "category": details.get("category"), "mapping": details["mapping"],
+                      "reliability": details.get("reliability") or reliability.get(source) or "średnia",
+                      **({"second_opinion": True} if details.get("second_opinion") else {})}
+            agent.apply_answer(table, records, answer, details.get("selected_by"), f"[{number}/{len(rows)}]")
+        db.commit()
+
+
+def run_verify_only(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, endpoint="http://127.0.0.1:11434",
+                    num_gpu=OLLAMA_NUM_GPU):
+    with open(RULES_PATH, encoding="utf-8") as rules_file:
+        rules = rules_file.read().strip()
+    llm = OllamaJSON(model, endpoint, num_gpu=num_gpu)
+    db = sqlite3.connect(database_path, timeout=30)
+    try:
+        ensure_decisions_table(db)
+        agents = [DomainAgent(db, llm, DOMAINS[name], rules) for name in names if table_exists(db, DOMAINS[name].table)]
+        db.execute("DELETE FROM agent_decisions WHERE stage = 'weryfikacja'")
+        catalog = agents[0].catalog()
+        print("Ponowne zastosowanie zapisanych mapowań kolumn (bez modelu)")
+        reapply_saved(db, agents)
+        print("\nWeryfikacja zapisanych tabel")
+        clean_saved(db, agents, fts_tables(catalog))
+        verify_saved(db, llm, rules, agents)
+    finally:
+        db.commit()
+        db.close()
+    print("\nŁączenie znalezisk (miejsca, tożsamości, duplikaty) i indeks dla Bielika")
+    agent_clusters.run(database_path)
+    print("\nPokrycie względem tabel z adapterów")
+    print_report(coverage(database_path))
+
+
 def gpu_layers(value):
     return None if str(value).lower() == "auto" else int(value)
 
@@ -1116,6 +1154,8 @@ def main():
                         help="warstwy modelu na GPU (domyślnie %(default)s = wszystkie; 'auto' = Ollama decyduje)")
     parser.add_argument("--artifacts-only", action="store_true",
                         help="przelicz tylko pozycje z dekoderów plików binarnych (bez modelu)")
+    parser.add_argument("--verify-only", action="store_true",
+                        help="tylko weryfikacja zapisanych tabel, łączenie znalezisk i pokrycie (bez ponownej analizy)")
     parser.add_argument("--workers", type=int, default=OLLAMA_WORKERS,
                         help="równoległe zapytania do modelu; wymaga OLLAMA_NUM_PARALLEL >= workers")
     args = parser.parse_args()
@@ -1123,6 +1163,10 @@ def main():
     if not database_path or not os.path.exists(database_path):
         parser.error("nie znaleziono data.db - uruchom najpierw collect_extracted_data.py")
     names = [name.strip() for name in args.agents.split(",") if name.strip()]
+    if args.verify_only:
+        run_verify_only(database_path, names, args.model, args.ollama, args.num_gpu)
+        print(f"\nWyniki agentów zapisano w {database_path}")
+        return
     if args.artifacts_only:
         run_artifacts_only(database_path, names)
         print(f"\nWyniki agentów zapisano w {database_path}")

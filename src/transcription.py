@@ -122,7 +122,9 @@ def run(database_path):
         return
     whisper_model = load_model()
     successful_transcriptions = failed_transcriptions = 0
-    for artifact_id, original_path, exported_path, application, file_name, file_time_utc in voice_records:
+    for index, (artifact_id, original_path, exported_path, application, file_name,
+                file_time_utc) in enumerate(voice_records, 1):
+        print(f"  [postęp] nagrania {index}/{len(voice_records)}")
         resolved_audio_path = resolve_audio(
             database_path, exported_path, original_path, application, file_name
         )

@@ -8,7 +8,9 @@ from datetime import datetime
 import torch
 
 from adapters import EXTRACTION_DIR, OLLAMA_NUM_GPU, OLLAMA_WORKERS, RESULTS_DIR
+from agent_domains import DOMAINS
 from agents import run_agents
+from ocr import run as recognize_text
 from collect_extracted_data import extract
 from images import run as analyze_images
 from transcription import run as transcribe
@@ -59,8 +61,8 @@ def main():
     parser.add_argument("--skip-translation", action="store_true",
                         help="pomija tłumaczenie Bielikiem przez Ollama")
     parser.add_argument("--skip-agents", action="store_true",
-                        help="pomija agentów LLM wyszukujących lokalizacje i osoby")
-    parser.add_argument("--agents", default="lokalizacje,osoby",
+                        help="pomija agentów LLM przeszukujących dane telefonu")
+    parser.add_argument("--agents", default=",".join(DOMAINS),
                         help="agenci LLM do uruchomienia, oddzieleni przecinkami")
     parser.add_argument("--num-gpu", default=str(OLLAMA_NUM_GPU),
                         help="warstwy modelu Ollamy na GPU (domyślnie %(default)s = wszystkie; 'auto' = Ollama "
@@ -98,6 +100,8 @@ def main():
         print("\n[2/5] Analiza obrazów")
         analyze_images(database_path)
         free_gpu()
+        print("  Rozpoznawanie tekstu na obrazach (OCR)")
+        recognize_text(database_path)
 
     if not args.skip_transcription:
         print("\n[3/5] Transkrypcja nagrań Whisper")

@@ -123,7 +123,9 @@ def run(database_path):
     compute_device = pick_device()
     caption_processor, caption_model = load_caption(compute_device)
     successful_images = failed_images = 0
-    for artifact_id, original_path, exported_path, application, file_name, taken_utc, file_time_utc in photo_records:
+    for index, (artifact_id, original_path, exported_path, application, file_name, taken_utc,
+                file_time_utc) in enumerate(photo_records, 1):
+        print(f"  [postęp] obrazy {index}/{len(photo_records)}")
         resolved_image_path = resolve_image(
             database_path, exported_path, original_path, application, file_name
         )

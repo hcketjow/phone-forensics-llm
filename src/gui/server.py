@@ -261,6 +261,14 @@ class Handler(BaseHTTPRequestHandler):
         store.delete_phone(int(phone_id))
         self.send_json({"ok": True})
 
+    def phone_start(self, query, phone_id):
+        phone_or_404(phone_id)
+        try:
+            jobs.start(int(phone_id))
+        except ValueError as error:
+            raise ApiError(409, str(error))
+        self.send_json({"ok": True})
+
     def phone_restart(self, query, phone_id):
         phone_or_404(phone_id)
         jobs.restart(int(phone_id))
@@ -295,6 +303,9 @@ class Handler(BaseHTTPRequestHandler):
     def phone_recordings(self, query, phone_id):
         self.send_json(analysis.recordings(ready_db(phone_or_404(phone_id))))
 
+    def phone_images(self, query, phone_id):
+        self.send_json(analysis.images(ready_db(phone_or_404(phone_id))))
+
     def phone_clusters(self, query, phone_id):
         self.send_json(clusters.location_clusters(ready_db(phone_or_404(phone_id))))
 
@@ -324,9 +335,10 @@ class Handler(BaseHTTPRequestHandler):
         roots = [phone.get("source_path"), phone.get("extraction_root"),
                  os.path.dirname(phone["db_path"]) if phone.get("db_path") else None]
         path = query.get("path", "")
-        if not path or not inside(path, roots):
+        listed = bool(path) and phone.get("db_path") and analysis.listed_file(phone["db_path"], path)
+        if not path or not (inside(path, roots) or listed):
             raise ApiError(403, "plik spoza danych tego telefonu")
-        self.send_file(path)
+        self.send_file(path if os.path.isabs(path) else os.path.join(PROJECT_DIR, path))
 
 
     def chat_get(self, query, case_id):
@@ -489,6 +501,7 @@ ROUTES = [
     (rf"/api/cases/{ID_PATTERN}/chat", "DELETE", Handler.chat_clear),
     (rf"/api/cases/{ID_PATTERN}/context", "GET", Handler.chat_context_preview),
     (r"/api/detected", "GET", Handler.detected),
+    (rf"/api/phones/{ID_PATTERN}/start", "POST", Handler.phone_start),
     (r"/api/uploads", "POST", Handler.upload_start),
     (r"/api/uploads/([0-9a-f]{32})", "PUT", Handler.upload_file),
     (r"/api/uploads/([0-9a-f]{32})/finish", "POST", Handler.upload_finish),
@@ -503,6 +516,7 @@ ROUTES = [
     (rf"/api/phones/{ID_PATTERN}/persons", "GET", Handler.phone_persons),
     (rf"/api/phones/{ID_PATTERN}/locations", "GET", Handler.phone_locations),
     (rf"/api/phones/{ID_PATTERN}/recordings", "GET", Handler.phone_recordings),
+    (rf"/api/phones/{ID_PATTERN}/images", "GET", Handler.phone_images),
     (rf"/api/phones/{ID_PATTERN}/file", "GET", Handler.phone_file),
     (rf"/api/phones/{ID_PATTERN}/clusters", "GET", Handler.phone_clusters),
     (rf"/api/phones/{ID_PATTERN}/topics", "GET", Handler.phone_topics),

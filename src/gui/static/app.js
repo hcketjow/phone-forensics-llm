@@ -5,7 +5,9 @@ const state = { cases: [], caseId: null, case: null, tab: "phones", phoneSub: {}
 const findElement = (selector, root = document) => root.querySelector(selector);
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]));
 const formatTime = (time) => (time ? escapeHtml(time.slice(0, 16)) : '<span class="hint">bez czasu</span>');
-const statusClass = (status) => ({ "gotowe": "ok", "przetwarzanie": "busy", "w kolejce": "busy", "oczekuje": "busy", "błąd": "bad", "przerwane": "bad" }[status] || "");
+const statusClass = (status) => ({ "gotowe": "ok", "przetwarzanie": "busy", "w kolejce": "busy", "oczekuje": "busy", "błąd": "bad", "przerwane": "bad", "dodany": "new" }[status] || "");
+const STATUS_LABELS = { "dodany": "czeka na uruchomienie", "w kolejce": "w kolejce", "przetwarzanie": "przetwarzanie", "gotowe": "gotowe",
+  "błąd": "błąd", "przerwane": "przerwane" };
 const busy = (phone) => ["przetwarzanie", "w kolejce", "oczekuje"].includes(phone.status);
 
 async function api(path, options = {}) {
@@ -38,9 +40,9 @@ function modal({ title, html = "", confirm = "OK", cancel = "Anuluj", danger = f
     dialog.innerHTML = `<form method="dialog" class="modal-form">
         <h3>${escapeHtml(title)}</h3><div class="modal-body">${html}</div>
         ${requireText ? `<label class="confirm-label">Aby potwierdzić, wpisz: <b>${escapeHtml(requireText)}</b><input class="confirm-text" autocomplete="off"></label>` : ""}
-        <div class="row modal-actions">
+        <div class="line modal-actions">
           <button value="ok" class="ok ${danger ? "danger-solid" : "primary"}" ${requireText ? "disabled" : ""}>${escapeHtml(confirm)}</button>
-          <button value="cancel" class="ghost cancel-btn" formnovalidate>${escapeHtml(cancel)}</button>
+          ${cancel === null ? "" : `<button value="cancel" class="ghost cancel-btn" formnovalidate>${escapeHtml(cancel)}</button>`}
         </div></form>`;
     const confirmButton = findElement(".ok", dialog), typed = findElement(".confirm-text", dialog);
     if (typed) typed.oninput = () => { confirmButton.disabled = typed.value.trim() !== requireText.trim(); };
@@ -53,7 +55,7 @@ function modal({ title, html = "", confirm = "OK", cancel = "Anuluj", danger = f
     };
     dialog.showModal();
     const first = focusField ? dialog.querySelector("[name]") : null;
-    (first || typed || findElement(".cancel-btn", dialog)).focus();
+    (first || typed || dialog.querySelector(".cancel-btn") || confirmButton).focus();
   });
 }
 
@@ -117,9 +119,9 @@ function schedulePoll() {
   clearTimeout(state.poll);
   if (state.case?.phones.some(busy)) {
     state.poll = setTimeout(async () => {
-      const before = JSON.stringify(state.case.phones.map((phone) => [phone.id, phone.status, phone.stage]));
+      const before = JSON.stringify(state.case.phones.map((phone) => [phone.id, phone.status, phone.stage, phone.progress]));
       await refreshCase(false);
-      const after = JSON.stringify(state.case.phones.map((phone) => [phone.id, phone.status, phone.stage]));
+      const after = JSON.stringify(state.case.phones.map((phone) => [phone.id, phone.status, phone.stage, phone.progress]));
       if (before !== after || state.tab === "phones" || String(state.tab).startsWith("phone-")) renderTabContent(true);
     }, 3000);
   }
@@ -151,7 +153,15 @@ function renderTabContent(soft = false) {
   const root = findElement("#tab-content");
   if (state.tab === "phones") return renderPhones(root, soft);
   if (state.tab === "links") return soft ? null : renderLinks(root);
-  if (state.tab === "chat") return soft ? null : renderChat(root);
+  if (state.tab === "chat") {
+    if (soft) return null;
+    if (!state.case.phones.some((phone) => phone.status === "gotowe" && phone.db_path)) {
+      root.innerHTML = `<div class="warn-box">Rozmowa z Bielikiem będzie dostępna, gdy co najmniej jeden telefon w sprawie zostanie przetworzony.
+        Dodaj telefon i kliknij „Przeprowadź ekstrakcję” w zakładce „Telefony”.</div>`;
+      return null;
+    }
+    return renderChat(root);
+  }
   const phone = state.case.phones.find((phone) => `phone-${phone.id}` === state.tab);
   if (phone) return renderPhone(root, phone, soft);
 }
@@ -208,61 +218,62 @@ findElement("#delete-case").onclick = async () => {
 };
 
 function renderPhones(root, soft) {
-  if (!soft || !findElement("#dropzone", root)) {
+  if (!soft || !findElement("#add-phone", root)) {
     root.innerHTML = "";
     root.appendChild(findElement("#tpl-phones").content.cloneNode(true));
-    setupDropzone(root);
-    loadDetected();
-    findElement("#path-add").onclick = async () => {
-      const path = findElement("#path-input").value.trim();
-      if (!path) return;
-      const isDb = path.toLowerCase().endsWith(".db");
-      const confirmed = await modal({
-        title: "Dodać telefon?", confirm: isDb ? "Dodaj" : "Dodaj i przetwórz",
-        html: `<p>Ścieżka: <code>${escapeHtml(path)}</code></p>` + (isDb
-          ? "<p>To gotowa baza – telefon będzie od razu dostępny, bez przetwarzania.</p>"
-          : "<p>Ekstrakcja zostanie przetworzona w tle (ekstrakcja, zdjęcia, nagrania, tłumaczenie, agenci). Może to potrwać od kilkudziesięciu minut do kilku godzin.</p>"),
-      });
-      if (!confirmed) return;
-      try {
-        await api(`/api/cases/${state.caseId}/phones`, { method: "POST", json: { path } });
-        findElement("#path-input").value = "";
-        toast("Dodano telefon – przetwarzanie w tle");
-        await refreshCase();
-      } catch (error) { toast(error.message, true); }
-    };
+    findElement("#add-phone", root).onclick = openAddPhone;
   }
   renderPhoneCards();
 }
 
-async function loadDetected() {
-  const box = findElement("#detected");
+function openAddPhone() {
+  const dialog = findElement("#modal");
+  dialog.innerHTML = `<form method="dialog" class="modal-form add-phone">
+      <h3>Dodaj telefon do sprawy</h3><div class="modal-body"></div>
+      <p class="hint small mb-0">Po dodaniu telefon pojawi się na liście. Przetwarzanie uruchomisz przyciskiem „Przeprowadź ekstrakcję”.</p>
+      <div class="line modal-actions"><button value="cancel" class="ghost cancel-btn">Zamknij</button></div></form>`;
+  findElement(".modal-body", dialog).appendChild(findElement("#tpl-add-phone").content.cloneNode(true));
+  dialog.onclose = null;
+  setupDropzone(dialog);
+  loadDetected(dialog);
+  findElement("#path-add", dialog).onclick = async () => {
+    const path = findElement("#path-input", dialog).value.trim();
+    if (!path) return;
+    try {
+      await api(`/api/cases/${state.caseId}/phones`, { method: "POST", json: { path } });
+      dialog.close();
+      toast(path.toLowerCase().endsWith(".db") ? "Dodano gotową bazę telefonu" : "Dodano telefon – kliknij „Przeprowadź ekstrakcję”");
+      await refreshCase();
+    } catch (error) { toast(error.message, true); }
+  };
+  dialog.showModal();
+}
+
+async function loadDetected(dialog) {
+  const box = findElement("#detected", dialog);
   if (!box) return;
   try {
     const items = await api("/api/detected");
-    const used = new Set(state.case.phones.map((phone) => phone.source_path));
+    const usedPaths = new Set(state.case.phones.map((phone) => phone.source_path));
+    const usedNames = new Set(state.case.phones.map((phone) => phone.name));
     box.innerHTML = items.length ? "" : '<p class="hint small">Nie znaleziono ekstrakcji w folderze data/.</p>';
     for (const item of items) {
+      const already = usedPaths.has(item.path) || usedNames.has(item.name);
       const row = document.createElement("div");
       row.className = "detected-item";
       row.innerHTML = `<div><b>${escapeHtml(item.name)}</b><small>${escapeHtml(item.root)}</small></div>`;
       const button = document.createElement("button");
-      button.textContent = used.has(item.path) ? "Dodany" : "Dodaj";
-      button.disabled = used.has(item.path);
+      button.type = "button";
+      button.className = already ? "ghost small-btn" : "primary small-btn";
+      button.textContent = already ? "już w sprawie" : "Dodaj";
       button.onclick = async () => {
-        const confirmed = await modal({
-          title: `Dodać ${item.name}?`, confirm: "Dodaj i przetwórz",
-          html: `<p>Folder: <code>${escapeHtml(item.root)}</code></p>
-                 <p>Dane nie są kopiowane. Przetwarzanie (ekstrakcja, zdjęcia, nagrania, tłumaczenie, agenci) ruszy w tle
-                   i może potrwać od kilkudziesięciu minut do kilku godzin.</p>`,
-        });
-        if (!confirmed) return;
-        button.disabled = true;
+        if (already && !(await confirmAgain(item))) return;
         try {
           await api(`/api/cases/${state.caseId}/phones`, { method: "POST", json: { path: item.path, name: item.name } });
-          toast(`Dodano ${item.name} – przetwarzanie w tle`);
+          dialog.close();
+          toast(`Dodano ${item.name} – kliknij „Przeprowadź ekstrakcję”`);
           await refreshCase();
-        } catch (error) { toast(error.message, true); button.disabled = false; }
+        } catch (error) { toast(error.message, true); }
       };
       row.appendChild(button);
       box.appendChild(row);
@@ -270,9 +281,29 @@ async function loadDetected() {
   } catch (error) { box.textContent = error.message; }
 }
 
-const statusText = (phone) => `${phone.status}${phone.stage ? " · " + phone.stage : ""}${phone.error ? " – " + phone.error : ""}`;
+async function confirmAgain(item) {
+  return modal({ title: `${item.name} jest już w sprawie`, confirm: "Dodaj drugi raz",
+    html: "<p>Ten telefon już jest na liście. Dodanie go ponownie utworzy osobną kartę i osobne przetwarzanie od zera.</p>" });
+}
+
+const statusText = (phone) => `${STATUS_LABELS[phone.status] || phone.status}${phone.stage && ["błąd", "przerwane"].includes(phone.status) ? " · " + phone.stage : ""}${phone.error ? " – " + phone.error : ""}`;
 
 state.editing = new Set();
+
+function progressHtml(phone) {
+  const percent = Math.round(phone.progress || 0);
+  return `<div class="phone-progress">
+      <div class="d-flex justify-content-between small"><span class="stage">${escapeHtml(phone.stage || "czeka w kolejce")}</span><b class="percent">${percent}%</b></div>
+      <div class="progress" role="progressbar" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100">
+        <div class="progress-bar progress-bar-striped progress-bar-animated" style="width:${Math.max(2, percent)}%"></div></div>
+      <div class="steps small">${PIPELINE_STEPS.map(([limit, label], index) => {
+        const next = PIPELINE_STEPS[index + 1]?.[0] ?? 101;
+        return `<span class="${percent >= next ? "done" : percent >= limit ? "current" : ""}">${label}</span>`;
+      }).join("")}</div>
+    </div>`;
+}
+
+const PIPELINE_STEPS = [[3, "Ekstrakcja"], [15, "Zdjęcia + OCR"], [32, "Nagrania"], [38, "Tłumaczenie"], [45, "Agenci"], [98, "Indeks"], [100, "Gotowe"]];
 
 function renderPhoneCards() {
   const box = findElement("#phone-cards");
@@ -287,10 +318,12 @@ function renderPhoneCards() {
       const line = findElement(".status-line", card);
       line.textContent = statusText(phone);
       line.classList.toggle("error", phone.status === "błąd");
+      const progress = card.querySelector(".phone-progress");
+      if (progress) progress.outerHTML = progressHtml(phone);
     }
     return;
   }
-  box.innerHTML = state.case.phones.length ? "" : '<p class="hint">Brak telefonów – dodaj pierwszą ekstrakcję powyżej.</p>';
+  box.innerHTML = state.case.phones.length ? "" : '<div class="empty-phones card"><p class="mb-2"><b>Brak telefonów w sprawie.</b></p><p class="hint mb-0">Kliknij „+ Dodaj telefon” i wskaż folder ekstrakcji albo archiwum.</p></div>';
   for (const phone of state.case.phones) box.appendChild(phoneCard(phone));
 }
 
@@ -299,22 +332,32 @@ function phoneCard(phone) {
   card.className = `card phone-card rel-${phone.relation}`;
   card.dataset.id = phone.id;
   card.dataset.status = phone.status;
-  const canRestart = ["błąd", "przerwane"].includes(phone.status) && phone.extraction_root;
+  const startable = Boolean(phone.extraction_root || /\.(zip|tar|tgz|gz|bz2|xz)$/i.test(phone.source_path || ""));
+  const working = busy(phone);
+  const failed = ["błąd", "przerwane"].includes(phone.status);
   const path = phone.db_path || phone.extraction_root || phone.source_path || "";
+  const mainAction = phone.status === "dodany"
+    ? `<button class="start primary">▶ Przeprowadź ekstrakcję</button>`
+    : failed && startable ? `<button class="start primary">↻ Uruchom ponownie</button>`
+    : working ? `<button class="open ghost small-btn">Podgląd logu</button>`
+    : `<button class="open primary small-btn">Otwórz dane</button>`;
   card.innerHTML = `
     <div class="head"><span class="dot ${statusClass(phone.status)}"></span><b class="pname">${escapeHtml(phone.name)}</b></div>
     <div class="status-line ${phone.status === "błąd" ? "error" : ""}">${escapeHtml(statusText(phone))}</div>
+    ${working ? progressHtml(phone) : ""}
+    ${phone.status === "dodany" ? `<p class="small mb-0">Przetwarzanie: ekstrakcja → zdjęcia i OCR → nagrania → tłumaczenie → agenci. Może potrwać kilka godzin; dane i rozmowa z Bielikiem będą dostępne po zakończeniu.</p>` : ""}
     <div class="view">
       <div class="field"><span class="label">Związek ze sprawą</span><span><span class="badge">${escapeHtml(phone.relation_label)}</span></span></div>
       <div class="field"><span class="label">Notatka śledczego</span>
         <p class="note-view ${phone.note ? "" : "empty-note"}">${escapeHtml(phone.note || "brak notatki")}</p></div>
-      <div class="row">
-        <button class="open primary small-btn" ${phone.status === "gotowe" ? "" : 'title="Dane będą dostępne po przetworzeniu – można podejrzeć log"'}>Otwórz</button>
+      <div class="line">
+        ${mainAction}
         <button class="edit small-btn">✎ Edytuj</button>
         <div class="menu">
           <button class="more ghost small-btn" aria-haspopup="true">Więcej ▾</button>
           <div class="menu-list" hidden>
-            ${canRestart ? '<button class="restart">Uruchom przetwarzanie ponownie…</button>' : ""}
+            ${phone.status === "gotowe" && startable ? '<button class="restart">Przetwórz ponownie od zera…</button>' : ""}
+            ${working || phone.status === "dodany" ? "" : '<button class="log">Pokaż log przetwarzania</button>'}
             <button class="remove danger">Usuń ze sprawy…</button>
           </div>
         </div>
@@ -327,15 +370,31 @@ function phoneCard(phone) {
         .map(([relationKey, relationLabel]) => `<option value="${relationKey}" ${relationKey === phone.relation ? "selected" : ""}>${escapeHtml(relationLabel)}</option>`).join("")}</select></label>
       <label>Notatka śledczego <span class="hint small">(Bielik ją zobaczy)</span>
         <textarea name="note" rows="3" placeholder="Np. dlaczego podejrzewamy powiązanie">${escapeHtml(phone.note)}</textarea></label>
-      <div class="row"><button class="primary small-btn" type="submit">Zapisz</button><button type="button" class="ghost small-btn cancel">Anuluj</button></div>
+      <div class="line"><button class="primary small-btn" type="submit">Zapisz</button><button type="button" class="ghost small-btn cancel">Anuluj</button></div>
     </form>
-    <div class="hint small" title="${escapeHtml(path)}">${escapeHtml(path)}</div>`;
+    <div class="hint small path" title="${escapeHtml(path)}">${escapeHtml(path)}</div>`;
   const view = findElement(".view", card), form = findElement(".card-edit", card);
   const setEditing = (enabled) => {
     view.hidden = enabled; form.hidden = !enabled;
     if (enabled) { state.editing.add(phone.id); form.name.focus(); } else state.editing.delete(phone.id);
   };
-  findElement(".open", card).onclick = () => { state.tab = `phone-${phone.id}`; renderTabs(); renderTabContent(); };
+  const openTab = (sub) => { if (sub) state.phoneSub[phone.id] = sub; state.tab = `phone-${phone.id}`; renderTabs(); renderTabContent(); };
+  const open = card.querySelector(".open");
+  if (open) open.onclick = () => openTab(working ? "log" : null);
+  const log = card.querySelector(".log");
+  if (log) log.onclick = () => openTab("log");
+  const start = card.querySelector(".start");
+  if (start) start.onclick = async () => {
+    const confirmed = await modal({ title: `Przeprowadzić ekstrakcję – ${phone.name}?`, confirm: "▶ Uruchom",
+      html: `<p>Ruszy pełne przetwarzanie: ekstrakcja danych, analiza zdjęć i OCR, transkrypcja nagrań, tłumaczenie i agenci Bielika.</p>
+             <p class="hint small">Może to potrwać kilka godzin i zajmie kartę graficzną. Postęp zobaczysz na karcie telefonu; możesz w tym czasie zamknąć przeglądarkę, ale nie serwer GUI.</p>` });
+    if (!confirmed) return;
+    try {
+      await api(`/api/phones/${phone.id}/start`, { method: "POST" });
+      toast(`Uruchomiono: ${phone.name}`);
+      refreshCase();
+    } catch (error) { toast(error.message, true); }
+  };
   findElement(".edit", card).onclick = () => setEditing(true);
   findElement(".cancel", form).onclick = () => { form.reset(); setEditing(false); };
   form.onsubmit = async (event) => {
@@ -350,14 +409,16 @@ function phoneCard(phone) {
     } catch (err) { toast(err.message, true); }
   };
   setupMenu(findElement(".more", card));
-  const restart = findElement(".restart", card);
+  const restart = card.querySelector(".restart");
   if (restart) restart.onclick = async () => {
     const confirmed = await modal({ title: `Przetworzyć ${phone.name} ponownie?`, confirm: "Uruchom ponownie",
-      html: "<p>Pipeline ruszy od początku i utworzy nową bazę wyników. Może to potrwać od kilkudziesięciu minut do kilku godzin.</p>" });
+      html: "<p>Pipeline ruszy od początku i utworzy nową bazę wyników. Może to potrwać kilka godzin.</p>" });
     if (!confirmed) return;
-    await api(`/api/phones/${phone.id}/restart`, { method: "POST" });
-    toast(`Uruchomiono ponownie: ${phone.name}`);
-    refreshCase();
+    try {
+      await api(`/api/phones/${phone.id}/start`, { method: "POST" });
+      toast(`Uruchomiono ponownie: ${phone.name}`);
+      refreshCase();
+    } catch (error) { toast(error.message, true); }
   };
   findElement(".remove", card).onclick = async () => {
     const confirmed = await modal({
@@ -375,6 +436,8 @@ function phoneCard(phone) {
 
 function setupDropzone(root) {
   const zone = findElement("#dropzone", root);
+  const dialog = root.tagName === "DIALOG" ? root : null;
+  const finish = async (groups) => { if (dialog) dialog.close(); await confirmAndUpload(groups); };
   zone.ondragover = (event) => { event.preventDefault(); zone.classList.add("over"); };
   zone.ondragleave = () => zone.classList.remove("over");
   zone.ondrop = async (event) => {
@@ -388,7 +451,7 @@ function setupDropzone(root) {
         groups.push([entry.name, entry.isDirectory ? await readDirectory(entry, "") : [{ file: await entryFile(entry), path: entry.name }]]);
       } catch (err) { toast(`${entry.name}: ${err.message}`, true); }
     }
-    await confirmAndUpload(groups);
+    await finish(groups);
   };
   findElement("#pick-folder", root).onclick = () => findElement("#folder-input", root).click();
   findElement("#pick-archive", root).onclick = () => findElement("#archive-input", root).click();
@@ -399,12 +462,12 @@ function setupDropzone(root) {
       (groups[top] ||= []).push({ file: file, path: rest.join("/") });
     }
     event.target.value = "";
-    await confirmAndUpload(Object.entries(groups));
+    await finish(Object.entries(groups));
   };
   findElement("#archive-input", root).onchange = async (event) => {
     const groups = [...event.target.files].map((file) => [file.name, [{ file: file, path: file.name }]]);
     event.target.value = "";
-    await confirmAndUpload(groups);
+    await finish(groups);
   };
 }
 
@@ -432,10 +495,11 @@ async function confirmAndUpload(groups) {
   if (!groups.length) return;
   const rows = groups.map(([name, files]) => `<li><b>${escapeHtml(name)}</b> – ${files.length} plików, ${formatGigabytes(files.reduce((sum, entry) => sum + entry.file.size, 0))}</li>`).join("");
   const confirmed = await modal({
-    title: groups.length > 1 ? `Dodać ${groups.length} telefony?` : "Dodać telefon?", confirm: "Prześlij i przetwórz",
+    title: groups.length > 1 ? `Dodać ${groups.length} telefony?` : "Dodać telefon?", confirm: "Prześlij",
     html: `<ul>${rows}</ul>
-           <p>Dane zostaną skopiowane do <code>data/extractions/</code>, a potem przetworzone w tle. Nie zamykaj karty
-             do końca przesyłania. Jeśli ekstrakcja leży już na tym komputerze, szybciej będzie dodać ją ze ścieżki.</p>`,
+           <p>Dane zostaną skopiowane do <code>data/extractions/</code>. Nie zamykaj karty do końca przesyłania.
+             Potem uruchomisz przetwarzanie przyciskiem „Przeprowadź ekstrakcję”.</p>
+           <p class="hint small">Jeśli ekstrakcja leży już na tym komputerze, szybciej będzie dodać ją bez kopiowania.</p>`,
   });
   if (!confirmed) return;
   for (const [name, files] of groups) await uploadPhone(name, files).catch((err) => toast(`${name}: ${err.message}`, true));
@@ -443,7 +507,7 @@ async function confirmAndUpload(groups) {
 
 async function uploadPhone(name, files) {
   if (!files.length) throw new Error("pusty folder");
-  const bar = findElement("#upload-progress"), fill = bar?.querySelector("div"), label = bar?.querySelector("span");
+  const bar = findElement("#upload-progress"), fill = bar?.querySelector(".progress-bar"), label = bar?.querySelector(".upload-label");
   const total = files.reduce((sum, entry) => sum + entry.file.size, 0);
   let done = 0, sent = 0;
   const show = () => {
@@ -468,25 +532,27 @@ async function uploadPhone(name, files) {
   await api(`/api/uploads/${upload.id}/finish`, { method: "POST", json: { case_id: state.caseId, name } });
   } finally { uploading -= 1; }
   if (bar) bar.hidden = true;
-  toast(`Przesłano ${name} – przetwarzanie w tle`);
+  toast(`Przesłano ${name} – kliknij „Przeprowadź ekstrakcję”`);
   await refreshCase();
 }
 
 const PHONE_SUBTABS = [["conversations", "Konwersacje"], ["topics", "Tematy rozmów"], ["calls", "Połączenia"],
-  ["persons", "Osoby"], ["locations", "Lokalizacje"], ["clusters", "Skupiska miejsc"], ["recordings", "Nagrania"],
+  ["persons", "Osoby"], ["locations", "Lokalizacje"], ["clusters", "Skupiska miejsc"], ["recordings", "Nagrania"], ["images", "Zdjęcia"],
   ["log", "Log przetwarzania"]];
 
 function renderPhone(root, phone, soft) {
   const ready = phone.status === "gotowe" && phone.db_path;
-  const sub = state.phoneSub[phone.id] || (ready ? "conversations" : "log");
-  if (soft && !(sub === "log" || !ready)) return;
+  const sub = ready ? (state.phoneSub[phone.id] || "conversations") : "log";
+  if (soft && ready) return;
   state.phoneSub[phone.id] = sub;
   root.innerHTML = `
-    <div class="row" style="justify-content:space-between;margin-bottom:10px">
+    <div class="line" style="justify-content:space-between;margin-bottom:10px">
       <div><b>${escapeHtml(phone.name)}</b> <span class="badge">${escapeHtml(phone.relation_label)}</span>
         <span class="hint small"> · ${escapeHtml(phone.status)}${phone.stage ? " · " + escapeHtml(phone.stage) : ""}</span></div>
       <div id="overview" class="hint small"></div>
     </div>
+    ${busy(phone) ? `<div class="card mb-3">${progressHtml(phone)}<p class="hint small mb-0 mt-2">Dane telefonu i rozmowa z Bielikiem będą dostępne po zakończeniu przetwarzania.</p></div>` : ""}
+    ${phone.status === "dodany" ? `<div class="warn-box mb-3">Telefon czeka na uruchomienie – wróć do zakładki „Telefony” i kliknij „Przeprowadź ekstrakcję”.</div>` : ""}
     <div class="subtabs">${PHONE_SUBTABS.map(([key, label]) => `<button data-key="${key}" class="${key === sub ? "active" : ""}" ${!ready && key !== "log" ? "disabled" : ""}>${label}</button>`).join("")}</div>
     <div id="phone-body"></div>`;
   root.querySelectorAll(".subtabs button").forEach((button) => {
@@ -499,7 +565,7 @@ function renderPhone(root, phone, soft) {
     }).catch(() => {});
   }
   ({ conversations: viewConversations, topics: viewTopics, calls: viewCalls, persons: viewPersons,
-     locations: viewLocations, clusters: viewClusters, recordings: viewRecordings, log: viewLog })[sub](body, phone);
+     locations: viewLocations, clusters: viewClusters, recordings: viewRecordings, images: viewImages, log: viewLog })[sub](body, phone);
 }
 
 async function viewLog(body, phone) {
@@ -568,7 +634,7 @@ async function openThread(thread, phone, conv) {
   const msgs = await api(`/api/phones/${phone.id}/messages?source=${encodeURIComponent(conv.source)}&contact=${encodeURIComponent(conv.contact)}`);
   thread.innerHTML = `<div class="thread-head">
       <span class="hint small">${escapeHtml(conv.source)} · ${escapeHtml(conv.name || "")} ${escapeHtml(conv.contact)}</span>
-      <span class="row"><input class="thread-search" placeholder="Szukaj w rozmowie…">
+      <span class="line"><input class="thread-search" placeholder="Szukaj w rozmowie…">
         <select class="thread-dir"><option value="">wszystkie</option><option value="sent">wysłane</option><option value="received">odebrane</option></select>
         <span class="count hint small"></span></span>
     </div><div class="bubbles"></div>`;
@@ -751,6 +817,74 @@ async function viewRecordings(body, phone) {
   });
 }
 
+const IMAGE_PAGE = 60;
+const SMALL_IMAGE_PX = 200;
+
+async function viewImages(body, phone) {
+  const images = await api(`/api/phones/${phone.id}/images`);
+  if (!images.length) { body.innerHTML = `<p class="hint">Brak przeanalizowanych obrazów.</p>`; return; }
+  const viewState = state.tables[`images-${phone.id}`] ||= { query: "", app: "", hideSmall: true, onlyText: false, onlyObjects: false, shown: IMAGE_PAGE };
+  const apps = [...new Set(images.map((image) => image.app).filter(Boolean))].sort();
+  const withOcr = images.filter((image) => image.ocr_text).length;
+  const ocrDone = images.some((image) => image.ocr_text !== null && image.ocr_text !== undefined);
+  body.innerHTML = `<div class="toolbar">
+      <input class="search" placeholder="Szukaj w opisie, obiektach, tekście…" value="${escapeHtml(viewState.query)}">
+      <label class="small hint">Aplikacja <select class="app-filter"><option value="">wszystkie</option>${apps.map((app) => `<option ${viewState.app === app ? "selected" : ""}>${escapeHtml(app)}</option>`).join("")}</select></label>
+      <label class="small"><input type="checkbox" class="hide-small" ${viewState.hideSmall ? "checked" : ""}> ukryj ikony i miniatury (&lt; ${SMALL_IMAGE_PX} px)</label>
+      <label class="small"><input type="checkbox" class="only-objects" ${viewState.onlyObjects ? "checked" : ""}> tylko z wykrytymi obiektami</label>
+      <label class="small"><input type="checkbox" class="only-text" ${viewState.onlyText ? "checked" : ""} ${ocrDone ? "" : "disabled"}> tylko z tekstem (OCR)</label>
+      <span class="count hint small"></span></div>
+    ${ocrDone ? "" : `<p class="warn-box small">Tekst na obrazach (OCR) nie został jeszcze rozpoznany dla tego telefonu. Po zainstalowaniu Tesseracta uruchom: <code>python src/ocr.py "${escapeHtml(phone.db_path)}"</code></p>`}
+    <p class="hint small">Opis obrazu generuje model BLIP (po angielsku, przetłumaczony przez Bielika), obiekty wykrywa YOLO, tekst odczytuje Tesseract${withOcr ? ` (tekst na ${withOcr} obrazach)` : ""}. To automatyczne wskazówki do przeglądu, nie ustalenia.</p>
+    <div class="image-grid"></div><div class="line"><button class="ghost more" hidden>Pokaż więcej</button></div>`;
+  const grid = findElement(".image-grid", body), count = findElement(".count", body), more = findElement(".more", body);
+  const haystack = images.map((image) => [image.name, image.app, image.description, image.translated_text, image.labels, image.ocr_text].filter(Boolean).join(" ").toLowerCase());
+  const visible = () => {
+    const words = viewState.query.toLowerCase().split(/\s+/).filter(Boolean);
+    return images.map((_, index) => index).filter((index) => {
+      const image = images[index];
+      if (viewState.app && image.app !== viewState.app) return false;
+      if (viewState.hideSmall && Math.max(image.width || 0, image.height || 0) < SMALL_IMAGE_PX) return false;
+      if (viewState.onlyText && !image.ocr_text) return false;
+      if (viewState.onlyObjects && !image.labels) return false;
+      return words.every((word) => haystack[index].includes(word));
+    }).sort((first, second) => String(images[second].time_utc || "").localeCompare(String(images[first].time_utc || "")));
+  };
+  const card = (image, index) => `<figure class="image-card" data-index="${index}">
+      <img loading="lazy" src="${fileUrl(phone.id, image.path)}" alt="${escapeHtml(image.translated_text || image.description || image.name)}">
+      <figcaption>
+        <div class="small hint">${formatTime(image.time_utc)} · ${escapeHtml(image.app || "")} · ${image.width}×${image.height}${image.taken_utc ? " · wykonane" : ""}</div>
+        <div>${escapeHtml(image.translated_text || image.description || "brak opisu")}</div>
+        ${image.labels ? `<div class="small">Obiekty: ${escapeHtml(image.labels)}</div>` : ""}
+        ${image.ocr_text ? `<div class="ocr small"><b>Tekst na obrazie:</b> ${escapeHtml(image.ocr_text)}</div>` : ""}
+        ${image.latitude != null ? `<div class="small">GPS: ${Number(image.latitude).toFixed(5)}, ${Number(image.longitude).toFixed(5)}</div>` : ""}
+      </figcaption></figure>`;
+  const draw = () => {
+    const indexes = visible();
+    grid.innerHTML = indexes.slice(0, viewState.shown).map((index) => card(images[index], index)).join("") || `<p class="hint">Brak obrazów dla tego filtru.</p>`;
+    count.textContent = `${indexes.length} z ${images.length}`;
+    more.hidden = indexes.length <= viewState.shown;
+    grid.querySelectorAll(".image-card img").forEach((element) => {
+      element.onclick = () => {
+        const image = images[Number(element.closest(".image-card").dataset.index)];
+        modal({ title: image.name, cancel: null, confirm: "Zamknij", html: `<img class="image-full" src="${fileUrl(phone.id, image.path)}" alt="">
+          <p>${escapeHtml(image.translated_text || "")}<br><span class="hint small">${escapeHtml(image.description || "")}</span></p>
+          ${image.labels ? `<p class="small">Obiekty: ${escapeHtml(image.labels)}</p>` : ""}
+          ${image.ocr_text ? `<pre class="ocr">${escapeHtml(image.ocr_text)}</pre>` : ""}
+          <p class="hint small">${escapeHtml(image.path)}</p>` });
+      };
+    });
+  };
+  const reset = () => { viewState.shown = IMAGE_PAGE; draw(); };
+  findElement(".search", body).oninput = (event) => { viewState.query = event.target.value; reset(); };
+  findElement(".app-filter", body).onchange = (event) => { viewState.app = event.target.value; reset(); };
+  findElement(".hide-small", body).onchange = (event) => { viewState.hideSmall = event.target.checked; reset(); };
+  findElement(".only-text", body).onchange = (event) => { viewState.onlyText = event.target.checked; reset(); };
+  findElement(".only-objects", body).onchange = (event) => { viewState.onlyObjects = event.target.checked; reset(); };
+  more.onclick = () => { viewState.shown += IMAGE_PAGE; draw(); };
+  draw();
+}
+
 async function viewTopics(body, phone) {
   let data;
   try { data = await api(`/api/phones/${phone.id}/topics`); } catch (error) { body.innerHTML = `<p class="status-line error">${escapeHtml(error.message)}</p>`; return; }
@@ -763,7 +897,7 @@ async function viewTopics(body, phone) {
     return;
   }
   if (!data.topics.length) { body.innerHTML = `<p class="hint">${escapeHtml(data.note || "Brak tematów.")}</p>`; return; }
-  body.innerHTML = `<div class="row" style="justify-content:space-between;margin-bottom:8px">
+  body.innerHTML = `<div class="line" style="justify-content:space-between;margin-bottom:8px">
       <span class="hint small">${data.texts} tekstów pogrupowanych według treści w ${data.topics.length} tematów (embeddingi bge-m3 + KMeans; nazwy nadał Bielik – to pomoc w przeglądzie, nie ustalenia).</span>
       <button class="ghost small-btn refresh">Przelicz tematy…</button></div><div class="topics"></div>`;
   const box = findElement(".topics", body);
@@ -1032,7 +1166,7 @@ async function renderChat(root, error = null) {
           <span class="hint small">Bielik widzi: opis sprawy, ${ready}/${state.case.phones.length} przetworzonych telefonów z oznaczeniem związku,
             wyliczone powiązania oraz teksty wskazane przy przeszukaniu wszystkich wiadomości i nagrań (przed każdą odpowiedzią,
             zwykle 1–2 min). Odpowiedzi to pomoc, nie ustalenia.</span>
-          <span class="row"><button id="show-context" class="ghost small-btn">Pokaż fakty dla modelu</button>
+          <span class="line"><button id="show-context" class="ghost small-btn">Pokaż fakty dla modelu</button>
             <button id="clear-chat" class="ghost danger small-btn" ${busyNow ? "disabled" : ""}>Wyczyść rozmowę</button></span>
         </div>
         <details class="context" id="context-box" hidden><summary>Fakty przekazane modelowi</summary><pre class="log"></pre></details>
@@ -1105,6 +1239,50 @@ async function renderChat(root, error = null) {
 
 (async () => {
   await loadCases();
-  const saved = Number(localStorage.getItem("caseId"));
-  if (saved && state.cases.some((caseItem) => caseItem.id === saved)) await openCase(saved);
+  const link = new URLSearchParams(location.hash.slice(1));
+  const saved = Number(link.get("sprawa") || localStorage.getItem("caseId"));
+  if (saved && state.cases.some((caseItem) => caseItem.id === saved)) {
+    if (link.get("podzakladka") && link.get("zakladka")?.startsWith("phone-")) state.phoneSub[Number(link.get("zakladka").slice(6))] = link.get("podzakladka");
+    await openCase(saved, link.get("zakladka") || "phones");
+    if (link.get("dodaj")) openAddPhone();
+  }
 })();
+
+
+const BUTTON_VARIANTS = [["danger-solid", "btn-danger"], ["primary", "btn-primary"], ["ghost", "btn-outline-secondary"]];
+
+function decorate(root) {
+  root.querySelectorAll("button:not([data-styled])").forEach((button) => {
+    button.dataset.styled = "1";
+    if (button.closest(".tabs")) return;
+    if (button.closest(".menu-list")) {
+      button.classList.add("dropdown-item");
+      if (button.classList.contains("danger")) button.classList.add("text-danger");
+      return;
+    }
+    button.classList.add("btn");
+    const variant = BUTTON_VARIANTS.find(([name]) => button.classList.contains(name));
+    button.classList.add(variant ? variant[1] : button.closest(".subtabs") ? "btn-outline-primary" : "btn-outline-secondary");
+    if (button.classList.contains("small-btn") || button.closest(".subtabs, .toolbar")) button.classList.add("btn-sm");
+    if (button.classList.contains("wide")) button.classList.add("w-100");
+  });
+  root.querySelectorAll("input:not([data-styled]), select:not([data-styled]), textarea:not([data-styled])").forEach((field) => {
+    field.dataset.styled = "1";
+    if (field.type === "checkbox" || field.type === "radio") {
+      field.classList.add("form-check-input", "m-0");
+      const label = field.closest("label");
+      if (label) label.classList.add("form-check", "form-switch", "d-inline-flex", "align-items-center", "gap-2", "ps-0", "mb-0");
+      if (field.type === "checkbox") field.setAttribute("role", "switch");
+    } else if (field.type === "file" || field.type === "hidden") {
+      return;
+    } else {
+      field.classList.add(field.tagName === "SELECT" ? "form-select" : "form-control");
+      if (field.closest(".toolbar, .list-toolbar, .period-bar, .thread-head")) field.classList.add(field.tagName === "SELECT" ? "form-select-sm" : "form-control-sm");
+    }
+  });
+}
+
+decorate(document.body);
+new MutationObserver((mutations) => {
+  for (const mutation of mutations) for (const node of mutation.addedNodes) if (node.nodeType === 1) decorate(node.parentElement || node);
+}).observe(document.body, { childList: true, subtree: true });
