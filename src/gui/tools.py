@@ -4,7 +4,7 @@ from datetime import date
 
 import requests
 
-from gui import analysis, clusters, facts, owners, periods, places, rag, talks, threats
+from gui import analysis, clusters, facts, owners, periods, places, rag, records, talks, threats
 from gui.timeframe import Timeframe, detect_hours
 from ollama_env import estimate_tokens, was_truncated
 
@@ -13,8 +13,9 @@ class CaseTools:
     def __init__(self, case, endpoint=None):
         self.case, self.endpoint = case, endpoint
         self.phones = [phone for phone in case["phones"] if phone.get("db_path") and os.path.exists(phone["db_path"])]
-        span = analysis.case_range(self.phones)
-        self.first, self.last = span["first"], span["last"]
+        self.missing = [phone["name"] for phone in self.phones if not records.ready(phone["db_path"])]
+        self.phones = [phone for phone in self.phones if phone["name"] not in self.missing]
+        self.first, self.last = records.span(self.phones)
         self._network = self._owners = None
         self.timeframe = Timeframe(clusters.phone_zone(self.phones[0]["db_path"]) if self.phones else None)
 
@@ -68,7 +69,8 @@ def ask(endpoint, model, prompt, options, schema=None):
 def answer(case, question, history, rules, endpoint, model, options, emit, period=None, auto_period=True):
     tools = CaseTools(case, endpoint)
     if not tools.phones:
-        return "W sprawie nie ma jeszcze przetworzonego telefonu."
+        hint = f" Telefony bez wspólnych tabel: {', '.join(tools.missing)} – uruchom: python src/unified.py data.db" if tools.missing else ""
+        return "W sprawie nie ma jeszcze przetworzonego telefonu." + hint
     if period:
         period = (period[0] or tools.first, period[1] or tools.last)
     detected = periods.detect(question, int((tools.last or "2026")[:4]), margin_days=0) if auto_period else None

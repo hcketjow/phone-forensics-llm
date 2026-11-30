@@ -8,7 +8,7 @@ import numpy
 from sklearn.cluster import DBSCAN
 
 from geo import device_zone, haversine_km
-from gui import analysis, owners
+from gui import analysis, owners, records
 
 CLUSTER_RADIUS_KM = 0.15
 SHARED_RADIUS_KM = 0.3
@@ -110,10 +110,7 @@ def service_identifier(info):
 
 
 def message_rows(db_path):
-    with analysis.open_ro(db_path) as db:
-        if not analysis.has_table(db, "messages"):
-            return []
-        return db.execute("SELECT time_utc, direction, contact, body FROM messages WHERE body IS NOT NULL").fetchall()
+    return [(row["time_utc"], row["direction"], row["contact"], row["body"]) for row in records.messages(db_path) if row["body"]]
 
 
 def seconds(time_utc):
@@ -126,7 +123,7 @@ def seconds(time_utc):
 def direct_links(phones):
     found = []
     rows = {phone["id"]: message_rows(phone["db_path"]) for phone in phones}
-    lids = {phone["id"]: analysis.lid_map(phone["db_path"]) for phone in phones}
+    lids = {phone["id"]: records.lids(phone["db_path"]) for phone in phones}
     for index, phone_a in enumerate(phones):
         for phone_b in phones[index + 1:]:
             by_text = {}
@@ -159,11 +156,11 @@ def direct_links(phones):
 
 
 def contact_network(phones):
-    ready = [phone for phone in phones if phone.get("db_path") and os.path.exists(phone["db_path"])]
+    ready = [phone for phone in phones if phone.get("db_path") and os.path.exists(phone["db_path"]) and records.ready(phone["db_path"])]
     direct = direct_links(ready)
     own_numbers, case_lids = {}, {}
     for phone in ready:
-        case_lids.update(analysis.lid_map(phone["db_path"]))
+        case_lids.update(records.lids(phone["db_path"]))
         for key in owners.owner_facts(phone)["numbers"]:
             own_numbers[key] = phone["id"]
     for link in direct:
@@ -173,7 +170,7 @@ def contact_network(phones):
             own_numbers[link["number_of_a_in_b"]] = link["phone_a"]
     per_phone, skipped = {}, set()
     for phone in ready:
-        ids = analysis.identifiers(phone["db_path"], case_lids)
+        ids = records.identifiers(phone["db_path"], case_lids)
         kept = {}
         for key, info in ids.items():
             if service_identifier(info):
@@ -207,7 +204,7 @@ def contact_network(phones):
         contact["shared"] = contact["phones"] > 1
         nodes.append(contact)
     for link in direct:
-        all_calls = analysis.identifiers(next(phone["db_path"] for phone in ready if phone["id"] == link["phone_a"]))
+        all_calls = records.identifiers(next(phone["db_path"] for phone in ready if phone["id"] == link["phone_a"]))
         link["calls"] = all_calls.get(link["number_of_b_in_a"], {}).get("calls", 0)
         edges.append({"source": f"p{link['phone_a']}", "target": f"p{link['phone_b']}", "direct": True, "messages": link["count"],
                       "calls": link["calls"], "weight": link["count"], "examples": link["examples"]})

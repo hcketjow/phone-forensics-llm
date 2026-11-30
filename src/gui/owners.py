@@ -1,13 +1,8 @@
-import json
-import os
 import re
-import xml.etree.ElementTree as ElementTree
 
-from adapters import PROJECT_DIR
-from gui import analysis
+from contact_names import number_key
+from gui import analysis, records
 
-PREFS = {"registration_jid": "numer rejestracji WhatsApp", "ph": "numer w ustawieniach WhatsApp",
-         "push_name": "nazwa własnego profilu WhatsApp", "waxl_user_id": "identyfikator konta WhatsApp"}
 PERSONAL_ACCOUNT = re.compile(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}")
 OWNER_QUESTION = re.compile(
     r"do kogo nalez|czyj|kto (jest|byl\w*) (wlascic|uzytkown|posiadacz)|kto (uzywa|uzywal\w*|korzysta|korzystal\w*|ma|mial\w*) (z )?(telefon|a ?\d|numer)"
@@ -16,56 +11,18 @@ OWNER_QUESTION = re.compile(
 NOT_OWNER_QUESTION = re.compile(r"\b(gdzie|kiedy|ile|grozi\w*|pisa\w*|dzwoni\w*|spotka\w*|byl[ao]? (w|na|u))\b")
 
 
-def whatsapp_prefs(db):
-    if not analysis.has_table(db, "table_catalog"):
-        return {}
-    row = db.execute("SELECT db_file FROM table_catalog WHERE app = 'com.whatsapp' AND db_file LIKE '%/databases/%' LIMIT 1").fetchone()
-    if not row:
-        return {}
-    path = row[0] if os.path.isabs(row[0]) else os.path.join(PROJECT_DIR, row[0])
-    folder = os.path.join(os.path.dirname(os.path.dirname(path)), "shared_prefs")
-    found = {}
-    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
-        if not name.endswith(".xml"):
-            continue
-        try:
-            root = ElementTree.parse(os.path.join(folder, name)).getroot()
-        except (ElementTree.ParseError, OSError):
-            continue
-        for element in root.iter("string"):
-            key = element.get("name")
-            if key in PREFS and (element.text or "").strip():
-                found.setdefault(key, (element.text.strip(), f"com.whatsapp/shared_prefs/{name}"))
-    return found
-
-
 def owner_facts(phone):
-    facts = {"phone": phone["name"], "accounts": [], "numbers": {}, "profile_name": None, "lid": None}
-
-    def number(value, source):
-        key = analysis.number_key(value)
-        if key:
-            facts["numbers"].setdefault(key, []).append(source)
-
-    with analysis.open_ro(phone["db_path"]) as db:
-        if analysis.has_table(db, "accounts"):
-            for name, kind in db.execute("SELECT DISTINCT name, type FROM accounts"):
-                if PERSONAL_ACCOUNT.fullmatch(str(name or "").strip()):
-                    facts["accounts"].append((name.strip(), kind))
-        if analysis.has_table(db, "settings"):
-            for value, artifact in db.execute("SELECT value, artifact FROM settings WHERE key = 'MyContactId'"):
-                try:
-                    number(json.loads(value).get("value"), f"numer własny w ustawieniach RCS ({artifact})")
-                except (TypeError, ValueError, AttributeError):
-                    continue
-        prefs = whatsapp_prefs(db)
-    for key in ("registration_jid", "ph"):
-        if key in prefs:
-            number(prefs[key][0], f"{PREFS[key]} ({prefs[key][1]})")
-    if "push_name" in prefs:
-        facts["profile_name"] = prefs["push_name"]
-    if "waxl_user_id" in prefs and (match := re.search(r"(\d+):\d+@lid", prefs["waxl_user_id"][0])):
-        facts["lid"] = match.group(1)
+    facts = {"phone": phone["name"], "accounts": [], "numbers": {}, "profile_name": None}
+    for row in records.read(phone["db_path"], "konta"):
+        value = str(row["login"] or "").strip()
+        if row["rodzaj"] == records.OWN_NUMBER:
+            key = number_key(value)
+            if key:
+                facts["numbers"].setdefault(key, []).append(f"{row['usluga']} ({row['zrodlo']})")
+        elif row["rodzaj"] == records.OWN_PROFILE:
+            facts["profile_name"] = facts["profile_name"] or (value, row["zrodlo"])
+        elif row["rodzaj"] != "zapisany login" and PERSONAL_ACCOUNT.fullmatch(value) and (value, row["usluga"]) not in facts["accounts"]:
+            facts["accounts"].append((value, row["usluga"]))
     return facts
 
 
@@ -74,7 +31,7 @@ def names_for(key, phones, skip_id=None):
     for phone in phones:
         if phone["id"] == skip_id:
             continue
-        info = analysis.identifiers(phone["db_path"]).get(key)
+        info = records.identifiers(phone["db_path"]).get(key)
         for label in sorted(info["labels"]) if info else ():
             if analysis.strip_pl(label) not in ("komorka", "mobile", "telefon", "dom", "praca"):
                 found.append((label, phone["name"]))
@@ -138,7 +95,7 @@ def describe(facts):
     lines.append(f"Telefon {facts['phone']} należy według danych do: {facts['name']}" + (f", numer {numbers}" if numbers else "") + f" ({strength}).")
     lines.append("Dowody:")
     for name, kinds in sorted({name: [kind for other, kind in facts["accounts"] if other == name] for name, _ in facts["accounts"]}.items()):
-        lines.append(f"- zalogowane konto: {name} ({', '.join(kinds)}) – tabela accounts")
+        lines.append(f"- zalogowane konto: {name} ({', '.join(kinds)}) – tabela dane_konta")
     for key, sources in facts["numbers"].items():
         lines += [f"- {key}: {source}" for source in sources]
     if facts["profile_name"]:
@@ -161,7 +118,7 @@ def number_owner(key, phones, known):
 def answer(question, phones):
     known = owners(phones)
     plain = analysis.strip_pl(question)
-    numbers = [key for key in (analysis.number_key(part) for part in re.findall(r"\+?\d[\d\s\-]{7,}\d", question)) if key]
+    numbers = [key for key in (number_key(part) for part in re.findall(r"\+?\d[\d\s\-]{7,}\d", question)) if key]
     if numbers:
         parts = [number_owner(key, phones, known) for key in dict.fromkeys(numbers)]
     else:

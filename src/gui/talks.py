@@ -3,7 +3,8 @@ import re
 import requests
 
 from agents import token_batches
-from gui import analysis, people
+from contact_names import number_key
+from gui import analysis, people, records
 
 MESSAGES_QUESTION = re.compile(r"\b(na|od|do|po)?pisa\w*|\bwiadomosc\w*|\bsms\w*")
 CALLS_QUESTION = re.compile(r"\b(za|od|prze|wy)?dzwoni\w*|polaczen|rozmow\w* telefon")
@@ -12,35 +13,30 @@ TOPIC = re.compile(r"^\s*o (jak|kim|ktor|co\b)|^\s*(jak(?!ie wiadomosc)|czy|dlac
 COUNT = re.compile(r"\bile\b|liczb")
 CALL_STATES = {"missed": "nieodebrane", "rejected": "odrzucone", "incoming": "przychodzące", "outgoing": "wychodzące", "blocked": "zablokowane"}
 NOT_NAMES = {"whatsapp", "sms", "mms", "utc", "samsung", "telefon", "messenger", "bielik"}
+OUTGOING, INCOMING = ("sent", "outgoing"), ("received", "incoming", "missed", "rejected", "blocked")
 MAX_LIST, SUMMARY_TOKENS, MAX_PARTS, SAME_MESSAGE_S = 100, 2300, 15, 10
 BY_CODE = "Odpowiedź złożona przez kod z danych, bez udziału modelu. Godziny w czasie telefonu ({zone})."
 
 
 def load(tools, table):
-    records = []
-    own = tools.own_numbers()
-    lids = {}
+    found = []
+    own, lids = tools.own_numbers(), {}
     for phone in tools.phones:
-        lids.update(analysis.lid_map(phone["db_path"]))
+        lids.update(records.lids(phone["db_path"]))
     for phone in tools.phones:
         facts = tools.owner_of(phone["name"])
         owner = (next(iter(facts["numbers"]), f"telefon:{phone['name']}"), tools.owner_name(phone["name"]))
-        with analysis.open_ro(phone["db_path"]) as db:
-            if not analysis.has_table(db, table):
-                continue
-            query = (f"SELECT time_utc, direction, contact, contact_name, body, {analysis.col(db, table, 'translated_text')}, attachment, NULL AS duration_s "
-                     "FROM messages" if table == "messages" else "SELECT time_utc, direction, number AS contact, contact_name, NULL AS body, "
-                     "NULL AS translated_text, NULL AS attachment, duration_s FROM calls")
-            for row in db.execute(query):
-                key = analysis.number_key(row["contact"], lids)
-                other = (key or f"nadawca:{row['contact']}", row["contact_name"] or (tools.owner_name(own[key]) if key in own else None)
-                         or row["contact"] or "nieznany")
-                outgoing = row["direction"] in ("sent", "outgoing")
-                records.append({**dict(row), "sender": owner if outgoing else other, "receiver": other if outgoing else owner,
-                                "phones": [phone["name"]]})
-    records.sort(key=lambda record: record["time_utc"] or "")
+        for row in (records.messages if table == "messages" else records.calls)(phone["db_path"]):
+            key = number_key(row["contact"], lids)
+            other = (key or f"nadawca:{row['contact']}", row["contact_name"] or (tools.owner_name(own[key]) if key in own else None)
+                     or row["contact"] or "nieznany")
+            sides = {"sender": owner, "receiver": other} if row["direction"] in OUTGOING else {"sender": other, "receiver": owner}
+            if row["direction"] not in OUTGOING + INCOMING:
+                sides["sender"] = (f"nieustalony:{other[0]}", f"autor nieustalony (rozmowa: {other[1]})")
+            found.append({**row, **sides, "phones": [phone["name"]]})
+    found.sort(key=lambda record: record["time_utc"] or "")
     unique = []
-    for record in records:
+    for record in found:
         moment = tools.timeframe.local(record["time_utc"])
         twin = next((other for other in reversed(unique[-30:]) if table == "messages" and moment and record["body"]
                      and other["body"] == record["body"] and record["phones"][0] not in other["phones"]
@@ -53,9 +49,9 @@ def load(tools, table):
     return unique
 
 
-def select(records, persons, tools, roles=True):
+def select(entries, persons, tools, roles=True):
     chosen = []
-    for record in records:
+    for record in entries:
         sides = {record["sender"][0], record["receiver"][0]}
         fits = tools.timeframe.contains(record["time_utc"])
         for person in persons:

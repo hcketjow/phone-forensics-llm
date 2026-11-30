@@ -1,11 +1,14 @@
 import re
 
-from gui import analysis, clusters, people, talks
+from gui import analysis, clusters, people, records, talks
 
 LINKS = re.compile(r"telefon\w* .*(kontakt|komunik|powiaz|zwiaz|lacz|znaj)|powiazan|wspoln\w* (kontakt|numer|znajom)")
 PERSON = re.compile(r"^(kim|kto to) (jest|byl)|^kto to |jaki (jest |ma )?numer(?! rejestr| konta| buta| domu| pokoju| lini| autobus)|podaj numer(?! rejestr| konta)|co wiadomo o|dane kontaktowe")
-COUNTS = ((r"zdjec|obraz", "image_analysis", "zdjęcia i obrazy"), (r"nagran", "transcriptions", "nagrania"), (r"kontakt", "contacts", "wpisy w kontaktach"),
-          (r"stron", "browser_history", "wpisy historii przeglądarki"), (r"aplikac", "installed_apps", "zainstalowane aplikacje"))
+COUNTS = ((r"zdjec|obraz", lambda path: len(records.images(path)), "zdjęcia i obrazy"),
+          (r"nagran", lambda path: records.count(path, "media", "metoda LIKE '%whisper%'"), "nagrania"),
+          (r"kontakt", lambda path: len(records.contacts(path)), "wpisy w kontaktach"),
+          (r"stron", lambda path: records.count(path, "przegladanie", "rodzaj = 'odwiedziny'"), "wpisy historii przeglądarki"),
+          (r"aplikac", lambda path: records.count(path, "aktywnosc", "rodzaj = 'zainstalowana aplikacja'"), "zainstalowane aplikacje"))
 
 
 def links(tools):
@@ -25,10 +28,10 @@ def links(tools):
 
 
 def person(entry, tools):
-    records, calls = talks.load(tools, "messages"), talks.load(tools, "calls")
+    written, calls = talks.load(tools, "messages"), talks.load(tools, "calls")
     keys = entry["keys"]
     owned = next((phone["name"] for phone in tools.phones if keys & set(tools.owner_of(phone["name"])["numbers"])), None)
-    labels = sorted({f"„{label}” w {phone['name']}" for phone in tools.phones for key, info in analysis.identifiers(phone["db_path"]).items()
+    labels = sorted({f"„{label}” w {phone['name']}" for phone in tools.phones for key, info in records.identifiers(phone["db_path"]).items()
                      if key in keys for label in info["labels"] if not clusters.GENERIC_CONTACT_LABEL.match(analysis.strip_pl(label.strip()))})
     lines = [f"{entry['name']}, numer: {', '.join(sorted(keys))}"]
     if owned:
@@ -36,7 +39,7 @@ def person(entry, tools):
     if labels:
         lines.append("- zapisany(-a) jako: " + ", ".join(labels))
     partners = {}
-    for record in records + calls:
+    for record in written + calls:
         for mine, other in ((record["sender"], record["receiver"]), (record["receiver"], record["sender"])):
             if mine[0] in keys:
                 counts = partners.setdefault(other[1], [0, 0, 0, record["time_utc"], record["time_utc"]])
@@ -61,15 +64,9 @@ def answer(question, tools):
             extra = "\n\nRelację poznasz pytaniem „O czym … rozmawiał(a) z …?”." if PERSON.match(plain) else ""
             return "\n\n".join(person(entry, tools) for entry in found) + extra + end
     if re.search(r"\bile\b|liczb", plain):
-        table = next(((name, label) for pattern, name, label in COUNTS if re.search(pattern, plain)), None)
-        if table:
-            codes, lines = tools.codes_in(question), []
-            for phone in tools.phones:
-                if codes and not codes & tools.codes_in(phone["name"]):
-                    continue
-                with analysis.open_ro(phone["db_path"]) as db:
-                    if analysis.has_table(db, table[0]):
-                        where = " WHERE img_w IS NOT NULL" if table[0] == "image_analysis" else ""
-                        lines.append(f"- {phone['name']}: {db.execute(f'SELECT COUNT(*) FROM {table[0]}{where}').fetchone()[0]}")
-            return f"{table[1]} (wszystkie, bez podziału na okres):\n" + "\n".join(lines) + end
+        counter = next(((number, label) for pattern, number, label in COUNTS if re.search(pattern, plain)), None)
+        if counter:
+            codes = tools.codes_in(question)
+            lines = [f"- {phone['name']}: {counter[0](phone['db_path'])}" for phone in tools.phones if not codes or codes & tools.codes_in(phone["name"])]
+            return f"{counter[1]} (wszystkie, bez podziału na okres):\n" + "\n".join(lines) + end
     return None

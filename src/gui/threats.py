@@ -8,6 +8,7 @@ import requests
 from agent_fields import normalized
 from agents import system_sender, token_batches
 from gui import analysis, people, talks
+from gui import records as records_module
 from gui.store import APP_DIR
 
 QUESTION = re.compile(r"\bgroz[iy]\w*|\bgrozb\w*|zastrasz\w*|szanta\w*|\bneka\w*|obelg\w*|obraza\w*|wyzywa\w*|wulgar\w*|przemoc\w*")
@@ -49,8 +50,8 @@ def records(tools):
             skipped += 1
             continue
         found.append(record)
-    for item in analysis.text_items(tools.phones):
-        if item["kind"] != "wiadomość" and (item["kind"] == "nagranie" or readable(item["text"])):
+    for item in records_module.texts(tools.phones):
+        if (item["kind"] == "nagranie" or readable(item["text"])):
             unknown = (f"{item['kind']}:{item['who']}", f"autor nieustalony ({item['kind']}: {item['who']})")
             found.append({**item, "body": item["text"], "sender": unknown, "receiver": ("", tools.owner_name(item["phone"])),
                           "phones": [item["phone"]], "attachment": None})

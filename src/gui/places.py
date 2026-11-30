@@ -1,7 +1,8 @@
+import json
 import re
 
 from geo import haversine_km
-from gui import analysis, people
+from gui import analysis, people, records
 
 QUESTION = re.compile(r"gdzie (?:\w+ ){0,5}?(?:byl|przebyw|znajdow|spotkal)|\blokalizac\w*|\bpozycj[aeio]\w*|\bprzebywa\w*|czy (?:\w+ ){1,4}?byl[aoiy]?\w* (?:w|na|we|przy)\b"
                       r"|(?:w|na) (?:tym samym|jednym) miejsc|\bgdzie (?:\w+ ){0,3}telefon")
@@ -27,14 +28,17 @@ def category(row):
     return ROUTE if "route" in source else SUGGESTED
 
 
+def quote(row):
+    return next((entry.get("quote") for entry in json.loads(row["szczegoly"] or "{}").get("agent_lokalizacje", ())), None)
+
+
 def load(tools, phone):
-    with analysis.open_ro(phone["db_path"]) as db:
-        rows = [dict(row) for row in db.execute(
-            "SELECT time_utc, latitude, longitude, place, locality, source, reliability FROM locations "
-            "WHERE latitude IS NOT NULL AND reliability != 'szum dekodera'")] if analysis.has_table(db, "locations") else []
-        mentions = [dict(row) for row in db.execute(
-            "SELECT time_utc, place, address, quote, found_by, source, app FROM agent_lokalizacje WHERE found_by IN ('tekst', 'tabela') "
-            "AND (place IS NOT NULL OR address IS NOT NULL)")] if analysis.has_table(db, "agent_lokalizacje") else []
+    rows = [{"time_utc": row["time_utc"], "latitude": row["latitude"], "longitude": row["longitude"], "place": row["nazwa"] if row["nazwa"] != row["miejscowosc"] else None, "locality": row["miejscowosc"],
+             "source": row["zrodlo"], "reliability": row["wiarygodnosc"]}
+            for row in records.read(phone["db_path"], "miejsca", "latitude IS NOT NULL AND metoda NOT IN ('agent', 'agent (tekst)')")
+            if row["wiarygodnosc"] != "szum dekodera"]
+    mentions = [{"time_utc": row["time_utc"], "place": row["nazwa"], "address": row["adres"], "source": row["zrodlo"], "quote": quote(row)}
+                for row in records.read(phone["db_path"], "miejsca", "metoda IN ('agent', 'agent (tekst)') AND (nazwa IS NOT NULL OR adres IS NOT NULL)")]
     for row in rows:
         row.update(phone=phone["name"], category=category(row))
     named = [row for row in rows if row["category"] in (SEARCHED, ROUTE) and row["place"] and analysis.strip_pl(row["place"]) not in OWN_POSITION]

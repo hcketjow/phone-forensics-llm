@@ -1,6 +1,6 @@
 import re
 
-from gui import analysis, clusters, owners
+from gui import analysis, clusters, owners, records
 
 ENDINGS = {"", "a", "e", "i", "y", "o", "u", "owi", "em", "iem", "ie", "ii", "ia", "ego", "emu", "im"}
 NAME_WORD = re.compile(r"[^\W\d_]+")
@@ -17,7 +17,7 @@ def same_name(word, name):
 def known_people(phones, owner_list):
     people = {}
     for phone in phones:
-        for key, info in analysis.identifiers(phone["db_path"]).items():
+        for key, info in records.identifiers(phone["db_path"]).items():
             if not clusters.service_identifier(info):
                 people.setdefault(key, set()).update(label for label in info["labels"] if len(analysis.strip_pl(label)) >= 3
                                                      and not clusters.GENERIC_CONTACT_LABEL.match(analysis.strip_pl(label.strip())))

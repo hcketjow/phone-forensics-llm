@@ -1,12 +1,63 @@
 import argparse
+import math
 import os
+import re
 import sqlite3
+from collections import Counter
 
 import requests
 
-from databases import ensure_column, newest_db
+from databases import ensure_column, newest_db, table_columns
 from adapters import BIELIK_MODEL, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU
 from ollama_env import request_ctx
+
+
+POLISH = set("""i w z na do nie to jest się sie że ze jak co o po za od dla ale czy już juz tak mnie mi ci cię cie tu tam też tez być byc mam masz
+moze może wiem będzie bedzie jestem jesteś jestes dzień dzien dobry cześć czesc proszę prosze dziękuję dziekuje jutro dziś dzis kiedy gdzie twoje
+twój moja mój przez oraz lub aby konto koncie numer usługa usluga masz ma są sa był byl była byla tylko bardzo serio okej hej""".split())
+FOREIGN = set("""the a an and is are was were you your i'm im i it to of in on at for with my me we he she they this that what how do does did have has not
+no yes yeah ok so but if when where why who can will would could should like just really good morning night hi hello thanks please from about""".split())
+META = re.compile(r"(?i)oto (przet[lł]umaczon|t[lł]umaczenie)|przet[lł]umacz|t[lł]umaczeni[ae]\b|rozumiem, [zż]e chcesz|dostarczeni|zgodnie z instrukcj|usuwam|zauwa[zż]am")
+URL = re.compile(r"(?:https?://|www\.)\S+")
+MIN_MEANING = 0.5
+
+
+def skip_reason(text):
+    plain = URL.sub(" ", text or "")
+    words = re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", plain.lower())
+    if not any(len(word) >= 2 for word in words):
+        return "link" if URL.search(text or "") else "bez słów"
+    polish = sum(word in POLISH for word in words) + sum(bool(re.search(r"[ąćęłńóśźż]", word)) for word in words)
+    return "polski" if polish > sum(word in FOREIGN for word in words) else None
+
+
+def suspicious(original, translated):
+    if len(translated) > 1.8 * len(original) + 25:
+        return "za długi"
+    if META.search(translated) and not META.search(original):
+        return "komentarz zamiast przekładu"
+    return None
+
+
+def meaning(original, translated, endpoint):
+    try:
+        response = requests.post(f"{endpoint}/api/embed", json={"model": "bge-m3", "input": [original[:1000], translated[:1000]],
+                                                              "options": {"num_gpu": 0}}, timeout=120)
+        response.raise_for_status()
+        first, second = response.json()["embeddings"]
+    except (requests.RequestException, ValueError, KeyError):
+        return None
+    norm = math.sqrt(sum(value * value for value in first)) * math.sqrt(sum(value * value for value in second))
+    return sum(left * right for left, right in zip(first, second)) / norm if norm else None
+
+
+def checked(original, translated, endpoint):
+    reason = suspicious(original, translated)
+    if reason is None and len(original) >= 12:
+        similarity = meaning(original, translated, endpoint)
+        if similarity is not None and similarity < MIN_MEANING:
+            reason = "inne znaczenie"
+    return reason
 
 
 class TlumaczLLM:
@@ -68,35 +119,40 @@ class TlumaczLLM:
 
 
 def translate_table(database_connection, translator, table, text_column):
-    if not database_connection.execute(
-        "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?", (table,)
-    ).fetchone():
+    if text_column not in table_columns(database_connection, table):
         return 0
-    columns = {row[1] for row in database_connection.execute(f"PRAGMA table_info({table})")}
-    if text_column not in columns:
-        return 0
-    ensure_column(database_connection, table, "translated_text")
-    ensure_column(database_connection, table, "translation_model")
+    for column in ("translated_text", "translation_model", "translation_status"):
+        ensure_column(database_connection, table, column)
     rows = database_connection.execute(
-        f"SELECT rowid, {text_column} FROM {table} "
-        "WHERE (translated_text IS NULL OR translation_model IS NULL "
-        "OR translation_model != ?) AND " + text_column + " IS NOT NULL "
-        "AND TRIM(" + text_column + ") != ''",
-        (translator.model_name,),
-    ).fetchall()
-    for index, (row_id, text) in enumerate(rows, 1):
+        f"SELECT rowid, {text_column}, translated_text, translation_model FROM {table} WHERE translation_status IS NULL "
+        f"AND {text_column} IS NOT NULL AND TRIM({text_column}) != ''").fetchall()
+    counts = Counter()
+    for index, (row_id, text, existing, model) in enumerate(rows, 1):
         print(f"  [postęp] tłumaczenie {table} {index}/{len(rows)}")
+        reason = skip_reason(text)
+        status, translated = (f"pominięte: {reason}", None) if reason else (None, existing if model else None)
         try:
-            translated = translator.tlumacz(text)
-            database_connection.execute(
-                f"UPDATE {table} SET translated_text = ?, translation_model = ? WHERE rowid = ?",
-                (translated, translator.model_name, row_id),
-            )
-            print(f"  {table} rowid={row_id}: {translated}")
-        except Exception as error:
+            if status is None and translated and (why := checked(text, translated, translator.endpoint)):
+                counts[f"odrzucony dawny przekład: {why}"] += 1
+                translated = None
+            if status is None and not translated:
+                for _ in range(2):
+                    candidate = translator.tlumacz(text)
+                    why = checked(text, candidate, translator.endpoint)
+                    if why is None:
+                        translated = candidate
+                        break
+                status = "ok" if translated else f"odrzucone: {why}"
+            status = status or "ok"
+        except RuntimeError as error:
             print(f"  BLAD {table} rowid={row_id}: {error}")
+            counts["błąd"] += 1
+            continue
+        counts[status] += 1
+        database_connection.execute(f"UPDATE {table} SET translated_text = ?, translation_model = ?, translation_status = ? WHERE rowid = ?",
+                                    (translated, translator.model_name if translated else None, status, row_id))
         database_connection.commit()
-    print(f"{table}: przetlumaczono {len(rows)} rekordow")
+    print(f"{table}: {dict(counts)}")
     return len(rows)
 
 

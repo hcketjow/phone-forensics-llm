@@ -13,6 +13,7 @@ from collect_extracted_data import extract
 from images import free_gpu, run as analyze_images
 from transcription import run as transcribe
 from translation import TlumaczLLM, translate_table
+from unified import build_or_warn
 
 
 def existing_database(path):
@@ -118,6 +119,9 @@ def main():
         print("\n[5/5] Agenci LLM (wyszukiwanie danych i odrzucanie szumu)")
         run_agents(database_path, [name.strip() for name in args.agents.split(",") if name.strip()],
                    args.model, args.ollama, num_gpu=num_gpu, workers=args.workers)
+
+    print("\nWspólne tabele danych (adaptery, dekodery, agenci, media)")
+    build_or_warn(database_path)
 
     print(f"\nZakończono. Wynik SQLite: {database_path}")
 

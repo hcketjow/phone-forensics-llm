@@ -6,7 +6,7 @@ import threading
 import numpy
 
 from agent_fields import normalized
-from gui import analysis, embeddings, people, places, talks, threats
+from gui import analysis, embeddings, people, places, records, talks, threats
 from ollama_env import estimate_tokens
 
 CHUNK_MESSAGES, CHUNK_OVERLAP, CHUNK_GAP_S = 8, 2, 6 * 3600
@@ -14,6 +14,7 @@ TOP_EACH, FUSION, PERSON_BONUS = 40, 60, 0.012
 EVIDENCE_TOKENS, MIN_IMAGE_PX, MAX_SENTENCES = 3600, 200, 6
 MIN_SIMILARITY, MIN_QUOTE, MIN_SUPPORT = 0.42, 6, 0.45
 USER_IMAGES = re.compile(r"(?i)camera|dcim|whatsapp|gallery|screenshot|download|messag|telegram|signal|instagram|facebook")
+DEVICE_EVENTS = "rodzaj IS NULL AND (zdarzenie LIKE 'phone started%' OR zdarzenie LIKE 'SIM%' OR zdarzenie LIKE 'device s%' OR zdarzenie LIKE '%airplane%')"
 INDEXES, LOCK = {}, threading.Lock()
 SCHEMA = {"type": "object", "required": ["jest_odpowiedz", "zdania"], "properties": {
     "jest_odpowiedz": {"type": "boolean"},
@@ -42,9 +43,9 @@ def conversations(tools):
     for record in talks.load(tools, "messages"):
         if record["body"]:
             talk.setdefault(tuple(sorted((record["sender"][0], record["receiver"][0]))), []).append(record)
-    for records in talk.values():
+    for exchange in talk.values():
         part, previous = [], None
-        for record in records:
+        for record in exchange:
             moment = tools.timeframe.local(record["time_utc"])
             gap = previous and moment and (moment - previous).total_seconds() > CHUNK_GAP_S
             if part and (gap or len(part) >= CHUNK_MESSAGES):
@@ -60,35 +61,49 @@ def other_documents(tools):
     frame = tools.timeframe
     for record in talks.load(tools, "calls"):
         yield "połączenie", [entry("Połączenie " + talks.line(record, tools, True)[2:], record["time_utc"], (record["sender"][0], record["receiver"][0]))]
-    for item in analysis.text_items(tools.phones):
-        if item["kind"] == "nagranie" or item["kind"] == "tekst na obrazie" and threats.readable(item["text"]):
+    for item in records.texts(tools.phones):
+        if item["kind"] == "nagranie" or threats.readable(item["text"]):
             yield item["kind"], [entry(f"{frame.text(item['time_utc'])}: {item['kind']} {item['who']} [{item['phone']}], autor nieustalony: „{item['text']}”",
                                        item["time_utc"], (), item["translated_text"] if trusted(item["text"], item.get("translated_text")) else None)]
     for phone in tools.phones:
         owner, keys = tools.owner_name(phone["name"]), tuple(tools.owner_of(phone["name"])["numbers"])
-        for image in analysis.images(phone["db_path"]):
-            description = image["translated_text"] or image["description"]
-            if description and USER_IMAGES.search(f"{image['app']} {image['path']}") and "sticker" not in (image["path"] or "").lower() and max(image["width"] or 0, image["height"] or 0) >= MIN_IMAGE_PX:
-                yield "zdjęcie", [entry(f"{frame.text(image['time_utc'])}: zdjęcie {image['name']} w telefonie {phone['name']} ({image['app']}), opis automatyczny: "
-                                        f"{description}" + (f"; obiekty: {image['labels']}" if image["labels"] else ""), image["time_utc"])]
+        for image in records.images(phone["db_path"]):
+            description = image["tlumaczenie"] or image["opis"]
+            if description and USER_IMAGES.search(f"{image['aplikacja']} {image['sciezka']}") and "sticker" not in (image["sciezka"] or "").lower() and max(image["width"] or 0, image["height"] or 0) >= MIN_IMAGE_PX:
+                yield "zdjęcie", [entry(f"{frame.text(image['time_utc'])}: zdjęcie {image['nazwa']} w telefonie {phone['name']} ({image['aplikacja']}), opis automatyczny: "
+                                        f"{description}" + (f"; obiekty: {image['obiekty']}" if image["obiekty"] else ""), image["time_utc"])]
         rows, _ = places.load(tools, phone)
         for row in places.distinct([row for row in rows if row["category"] in places.TITLES]):
             yield "miejsce", [entry(f"{places.SHORT[row['category']]}, telefon {phone['name']} ({owner}): {places.line(row, tools)[2:]}", row["time_utc"], keys)]
-        with analysis.open_ro(phone["db_path"]) as db:
-            for table, label, query in (
-                    ("browser_history", "odwiedzona strona", "SELECT DISTINCT time_utc, COALESCE(title, '') || ' ' || COALESCE(url, '') AS text FROM browser_history"),
-                    ("searches", "wyszukiwana fraza", "SELECT DISTINCT time_utc, term AS text FROM searches"),
-                    ("calendar_events", "wydarzenie w kalendarzu", "SELECT start_utc AS time_utc, COALESCE(title, '') || ' ' || COALESCE(location, '') || ' ' "
-                     "|| COALESCE(description, '') AS text FROM calendar_events")):
-                if analysis.has_table(db, table):
-                    for row in db.execute(query):
-                        if (row["text"] or "").strip():
-                            yield label, [entry(f"{frame.text(row['time_utc'])}: {label}, telefon {phone['name']} ({owner}): {analysis.clip(row['text'], 300)}",
-                                                row["time_utc"], keys)]
-            if analysis.has_table(db, "bluetooth_devices"):
-                for row in db.execute("SELECT name FROM bluetooth_devices" if "name" in analysis.columns(db, "bluetooth_devices")
-                                      else "SELECT mac_address AS name FROM bluetooth_devices"):
-                    yield "urządzenie Bluetooth", [entry(f"Z telefonem {phone['name']} ({owner}) sparowano urządzenie Bluetooth: {row['name']}", None, keys)]
+        for label, rows in (("odwiedzona strona", records.read(phone["db_path"], "przegladanie", "rodzaj = 'odwiedziny'")),
+                            ("wyszukiwana fraza", records.read(phone["db_path"], "przegladanie", "rodzaj = 'wyszukiwanie'")),
+                            ("wpisany adres", records.read(phone["db_path"], "przegladanie", "rodzaj = 'wpisany adres'")),
+                            ("wydarzenie w kalendarzu", records.read(phone["db_path"], "kalendarz")),
+                            ("zdarzenie urządzenia", records.read(phone["db_path"], "urzadzenie", DEVICE_EVENTS))):
+            for text in dict.fromkeys(describe(label, row, phone, owner, frame) for row in rows):
+                if text[1].strip():
+                    yield label, [entry(f"{frame.text(text[0])}: {label}, telefon {phone['name']} ({owner}): {analysis.clip(text[1], 300)}", text[0], keys)]
+        for row in records.read(phone["db_path"], "urzadzenie", "rodzaj = 'Bluetooth' AND mac LIKE '__:__:__:__:__:__'"):
+            yield "urządzenie Bluetooth", [entry(f"Z telefonem {phone['name']} ({owner}) sparowano urządzenie Bluetooth: {row['nazwa'] or row['mac']}", None, keys)]
+        usage = {}
+        for row in records.read(phone["db_path"], "aktywnosc", "rodzaj = 'użycie aplikacji' AND zdarzenie IN ('foreground', 'launch')"):
+            moment = frame.local(row["time_utc"])
+            if moment:
+                names = usage.setdefault(moment.date().isoformat(), {})
+                name = row["nazwa"] or row["pakiet"]
+                names[name] = names.get(name, 0) + 1
+                usage[moment.date().isoformat()].setdefault("", row["time_utc"])
+        for day, names in usage.items():
+            first = names.pop("")
+            top = sorted(names.items(), key=lambda item: -item[1])[:12]
+            yield "użycie aplikacji", [entry(f"{day}: aplikacje używane w telefonie {phone['name']} ({owner}), najczęściej otwierane: "
+                                             + ", ".join(f"{name} ({number})" for name, number in top), first, keys)]
+
+
+def describe(label, row, phone, owner, frame):
+    columns = {"odwiedzona strona": ("tytul", "url"), "wyszukiwana fraza": ("fraza",), "wpisany adres": ("fraza", "url"),
+               "wydarzenie w kalendarzu": ("tytul", "miejsce", "opis"), "zdarzenie urządzenia": ("zdarzenie", "opis")}[label]
+    return row["time_utc"], " ".join(str(row[column]) for column in columns if row[column])
 
 
 class Index:
@@ -183,8 +198,7 @@ def evidence(documents, frame, budget):
 
 def quoted(quote, item):
     wanted = normalized(re.sub(r"[„”\"'…]", "", quote or ""))
-    haystack = normalized(re.sub(r"[„”\"'…]", "", item["text"]))
-    return len(wanted) >= MIN_QUOTE and wanted in haystack
+    return len(wanted) >= MIN_QUOTE and any(wanted in normalized(re.sub(r"[„”\"'…]", "", text or "")) for text in (item["text"], item["translated"]))
 
 
 def answer(question, tools, header, rules, dialog, ask_model, emit):
@@ -206,10 +220,10 @@ def answer(question, tools, header, rules, dialog, ask_model, emit):
         if item is None:
             dropped += 1
         else:
-            kept.append((sentence["tekst"].strip(), item))
+            kept.append((re.sub(r"\s*\(źródł[oa]:?[^)]*\)", "", sentence["tekst"]).strip(), item))
     if kept and embeddings.available(tools.endpoint):
         left = embeddings.embed_texts([text for text, _ in kept], tools.endpoint)
-        right = embeddings.embed_texts([item["text"].split(": ", 1)[-1] for _, item in kept], tools.endpoint)
+        right = embeddings.embed_texts([item["text"].split(": ", 1)[-1] + (f" {item['translated']}" if item["translated"] else "") for _, item in kept], tools.endpoint)
         matching = [pair for pair, score in zip(kept, (left * right).sum(axis=1)) if score >= MIN_SUPPORT]
         dropped += len(kept) - len(matching)
         kept = list(dict(((normalized(text), item["text"]), (text, item)) for text, item in matching).values())

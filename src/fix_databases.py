@@ -7,6 +7,7 @@ from contact_names import assign_contact_names
 from databases import table_exists
 from geo import device_zone, plausible_point
 from timeutil import WEBKIT_EPOCH_OFFSET_S
+from unified import build_or_warn
 
 CHROME_TIMES = {"browser_history": ("time_utc",), "searches": ("time_utc",), "downloads": ("time_utc",),
                 "saved_logins": ("created_utc",), "cookies": ("created_utc", "last_access_utc"),
@@ -61,6 +62,7 @@ def fix(database_path):
         db.close()
     if clustered:
         agent_clusters.run(database_path)
+        build_or_warn(database_path)
     print(f"{database_path}: {results}")
 
 

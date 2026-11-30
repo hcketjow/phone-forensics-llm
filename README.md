@@ -205,7 +205,7 @@ z biblioteki standardowej Pythona i lokalnej Ollamy.
 - **Rozmowa z Bielikiem** – na pytania o właściciela telefonu lub numeru, wiadomości i połączenia (osoba w dowolnej
   odmianie, dzień, pora dnia) odpowiada kod z bazy, w czasie lokalnym telefonu. Streszczenia powstają z całej rozmowy czytanej partiami.
   Groźby: Bielik ocenia każdą wiadomość, kod wypisuje wskazane dosłownie z autorem (oceny w `data/app/assessments.db`).
-  Miejsca: kod oddziela odczyty położenia od wyszukiwań, tras i podpowiedzi. Pozostałe obsługuje RAG (`src/gui/rag.py`): wyszukanie w indeksie
+  Miejsca: kod oddziela odczyty położenia od wyszukiwań, tras i podpowiedzi. Wszystkie odpowiedzi czytają wspólne tabele `dane_*` (`src/unified.py`, `src/gui/records.py`). Pozostałe obsługuje RAG (`src/gui/rag.py`): wyszukanie w indeksie
   sprawy po znaczeniu i słowach, jedno zapytanie do Bielika, a kod usuwa zdania bez cytatu w oryginale. Schemat: `docs/jak_dziala_system.html`, szczegóły: `docs/przeplyw_danych.html`.
 
 **Embeddingi i klastrowanie** (wymaga `ollama pull bge-m3`; liczone na CPU, żeby nie wypychać Bielika z GPU,
