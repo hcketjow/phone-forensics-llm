@@ -128,6 +128,7 @@ def clean_coordinates(latitude, longitude):
             return round(scaled_latitude, 7), round(scaled_longitude, 7)
     return None, None
 
+
 URL = re.compile(r"(?i)^(https?://|android-app://)[^\s]{3,}$")
 PACKAGE = re.compile(r"^[a-zA-Z][\w]*(\.[\w]+){1,8}$")
 MAC = re.compile(r"(?i)^([0-9a-f]{2}[:-]){5}[0-9a-f]{2}$")

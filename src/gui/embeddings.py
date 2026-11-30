@@ -68,20 +68,6 @@ def embed_texts(texts, endpoint, progress=None):
     return numpy.vstack([found[text_digest] for text_digest in hashes]) if hashes else numpy.zeros((0, 1024), dtype=numpy.float32)
 
 
-def hyde_examples(llm, question):
-    try:
-        answer = llm.ask(
-            "Pomagasz przeszukiwać wiadomości z telefonu. Odpowiadasz wyłącznie JSON.",
-            f"Pytanie śledczego: {question}\nNapisz 6 krótkich, realistycznych przykładowych wiadomości SMS/WhatsApp "
-            "po polsku (potocznie, także wulgarnie, jeśli pasuje do pytania), które byłyby odpowiedzią na to pytanie, "
-            "gdyby znalazły się w telefonie.",
-            {"type": "object", "required": ["examples"],
-             "properties": {"examples": {"type": "array", "items": {"type": "string", "maxLength": 200}}}})
-        return [example for example in answer.get("examples", []) if isinstance(example, str) and example.strip()][:8]
-    except RuntimeError:
-        return []
-
-
 def rank(question, examples, items, endpoint, progress=None):
     vectors = embed_texts([item_text(item) for item in items], endpoint, progress)
     queries = embed_texts([question] + examples, endpoint)

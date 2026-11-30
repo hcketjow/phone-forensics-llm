@@ -1,14 +1,11 @@
 import argparse
-import glob
 import os
-import re
 import sqlite3
 
 import requests
 
-from adapters import (
-    BIELIK_MODEL, EXTRACTION_DIR, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, RESULTS_DIR,
-)
+from databases import ensure_column, newest_db
+from adapters import BIELIK_MODEL, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU
 from ollama_env import request_ctx
 
 
@@ -70,23 +67,6 @@ class TlumaczLLM:
         return translated
 
 
-def newest_db(results_dir, extraction_dir):
-    database_paths = sorted(glob.glob(os.path.join(results_dir, "*", "data.db")), key=os.path.getmtime)
-    extraction_name = os.path.basename(os.path.dirname(os.path.abspath(extraction_dir)))
-    result_prefix = re.sub(r"[^\w\-.]", "_", extraction_name) + "_"
-    matching_paths = [
-        path for path in database_paths
-        if os.path.basename(os.path.dirname(path)).startswith(result_prefix)
-    ]
-    return (matching_paths or database_paths)[-1] if (matching_paths or database_paths) else None
-
-
-def ensure_column(database_connection, table, column):
-    columns = {row[1] for row in database_connection.execute(f"PRAGMA table_info({table})")}
-    if column not in columns:
-        database_connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
-
-
 def translate_table(database_connection, translator, table, text_column):
     if not database_connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?", (table,)
@@ -126,7 +106,7 @@ def main():
     parser.add_argument("--model", default=BIELIK_MODEL, help="nazwa modelu w Ollama")
     parser.add_argument("--endpoint", default="http://127.0.0.1:11434", help="adres API Ollama")
     args = parser.parse_args()
-    database_path = args.db or newest_db(RESULTS_DIR, EXTRACTION_DIR)
+    database_path = args.db or newest_db()
     if not database_path or not os.path.exists(database_path):
         parser.error("nie znaleziono data.db - uruchom najpierw collect_extracted_data.py")
 

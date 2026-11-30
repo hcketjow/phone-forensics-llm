@@ -11,8 +11,8 @@ from functools import lru_cache
 
 import cv2
 
-from adapters import EXTRACTION_DIR, PROJECT_DIR, RESULTS_DIR
-from translation import newest_db
+from adapters import PROJECT_DIR
+from databases import newest_db
 
 OCR_LANGUAGES = "pol+eng"
 MIN_CONFIDENCE = 70
@@ -134,7 +134,7 @@ def main():
     parser.add_argument("db", nargs="?", help="data.db (domyślnie: najnowszy wynik)")
     parser.add_argument("--redo", action="store_true", help="przelicz także obrazy już przetworzone")
     args = parser.parse_args()
-    database_path = args.db or newest_db(RESULTS_DIR, EXTRACTION_DIR)
+    database_path = args.db or newest_db()
     run(database_path, args.redo)
 
 

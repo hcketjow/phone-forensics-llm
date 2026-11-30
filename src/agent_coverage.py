@@ -28,9 +28,10 @@ def url_key(value):
 
 CHECKS = (
     ("lokalizacje", "SELECT latitude, longitude FROM locations WHERE reliability != 'szum dekodera' AND COALESCE(source, '') NOT LIKE '%place cache%'",
-     "SELECT latitude, longitude FROM agent_lokalizacje", coordinate_key),
+     "SELECT latitude, longitude FROM agent_lokalizacje WHERE found_by != 'artefakt'", coordinate_key),
     ("lokalizacje (nazwy)", "SELECT place FROM locations WHERE place IS NOT NULL AND COALESCE(source, '') NOT LIKE '%place cache%'",
-     "SELECT place FROM agent_lokalizacje UNION ALL SELECT address FROM agent_lokalizacje", text_key),
+     "SELECT place FROM agent_lokalizacje WHERE found_by != 'artefakt' UNION ALL SELECT address FROM agent_lokalizacje "
+     "WHERE found_by != 'artefakt'", text_key),
     ("osoby (numery)", "SELECT value FROM contacts", "SELECT phone FROM agent_osoby UNION ALL SELECT handle FROM agent_osoby",
      phone_key),
     ("osoby (nazwy)", "SELECT name FROM contacts", "SELECT name FROM agent_osoby", text_key),

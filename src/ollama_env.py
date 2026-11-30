@@ -40,7 +40,7 @@ def request_ctx(num_ctx):
 def was_truncated(prompt_eval_count, num_ctx_sent, estimated):
     if not prompt_eval_count:
         return False
-    limits = {num_ctx_sent // divisor for divisor in (1, 2, 3, 4, 8)}
+    limits = {num_ctx_sent // divisor for divisor in (1, 2)}
     return any(abs(prompt_eval_count - (limit + 2)) <= 2 for limit in limits) and estimated > prompt_eval_count * 1.1
 
 

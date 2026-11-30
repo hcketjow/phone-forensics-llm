@@ -31,6 +31,7 @@ from file_artifacts import (
     TOKEN, cluster_times, image_gps, ims_log_events, maps_cache_points, maps_route_points,
     maps_storage_points, mtk_last_fix, service_start_times, video_gps,
 )
+from contact_names import assign_contact_names
 from geo import plausible_point, zone_reference
 from timeutil import to_utc, webkit_to_utc
 from transcription import run as transcribe
@@ -238,11 +239,6 @@ def record_summary(record, limit=3):
     return " | ".join(texts[:limit]) or None
 
 
-def number_key(text):
-    digits = re.sub(r"\D", "", str(text or "").split("@")[0])
-    return digits[-9:] if len(digits) >= 7 else None
-
-
 def find_column(columns, patterns):
     suffixes = tuple("_" + pattern for pattern in patterns)
     return next((column for column in columns if column.lower() in patterns or column.lower().endswith(suffixes)), None)
@@ -349,7 +345,6 @@ class Merger:
         for description, step in [("Installed apps", self.installed_apps),
                                   ("Messengers", self.find_messengers),
                                   ("Adapters", lambda: self.run_adapters(ADAPTERS)),
-                                  ("Contact names", self.assign_contact_names),
                                   ("Attachments", self.match_files),
                                   ("Locations", self.merge_locations),
                                   ("Google Maps caches", self.merge_maps_locations),
@@ -363,7 +358,8 @@ class Merger:
                                   ("Location reliability and locality", self.finalize_locations),
                                   ("App names and media files", self.fill_app_names_and_media),
                                   ("Table catalog", self.catalog_tables),
-                                  ("Remaining data into catch-all tables", self.collect_remaining)]:
+                                  ("Remaining data into catch-all tables", self.collect_remaining),
+                                  ("Contact names", self.assign_contact_names)]:
             print(f"\n{description}:")
             step()
         prefix = self.extraction_prefix().replace("'", "''")
@@ -438,9 +434,9 @@ class Merger:
                 if adapter.target:
                     target = adapter.target.split()[0]
                 else:
-                    match = re.search(r"UPDATE (\w+)", adapter.sql)
+                    match = re.search(r"(?:UPDATE|DELETE FROM) (\w+)", adapter.sql)
                     if match is None:
-                        raise ValueError(f"Adapter SQL has no UPDATE target: {adapter.sql}")
+                        raise ValueError(f"Adapter SQL has no UPDATE or DELETE target: {adapter.sql}")
                     target = match.group(1)
                 for alias in adapter.tables:
                     self.mark_used(names[alias], target)
@@ -542,15 +538,8 @@ class Merger:
                   f"records: {records}")
 
     def assign_contact_names(self):
-        names = {}
-        for name, value in self.db.execute("SELECT name, value FROM contacts WHERE name IS NOT NULL"):
-            if number_key(value):
-                names.setdefault(number_key(value), name)
-        for table, column in (("messages", "contact"), ("calls", "number")):
-            updates = [(names[key], row_id) for row_id, value in self.db.execute(f"SELECT rowid, {column} FROM {table}").fetchall()
-                       if (key := number_key(value)) in names]
-            self.db.executemany(f"UPDATE {table} SET contact_name = ? WHERE rowid = ?", updates)
-            print(f"  {table:45} {len(updates)} records with a contact name")
+        for table, count in assign_contact_names(self.db).items():
+            print(f"  {table:45} {count} records with a contact name")
 
     def match_files(self, table="messages", column="attachment", target="attachment_in_extraction"):
         by_name = {}

@@ -13,8 +13,7 @@ try:
 except ImportError:
     reverse_geocoder = None
 
-from adapters import (BIELIK_MODEL, EXTRACTION_DIR, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, OLLAMA_WORKERS,
-                      PROJECT_DIR, RESULTS_DIR)
+from adapters import BIELIK_MODEL, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, OLLAMA_WORKERS, PROJECT_DIR
 import agent_clusters
 from agent_coverage import coverage, print_report
 from agent_domains import DOMAINS
@@ -22,11 +21,11 @@ from agent_memory import AgentMemory
 from agent_fields import (CLEANERS, fallback_time, COLUMN_MIN_VALID, COORDS, EMBEDDED_COORDS, clean_coordinates, clean_email,
                           clean_label, clean_phone, clean_text, decoded, embedded_coordinates, meaningful,
                           normalized)
+from databases import newest_db, table_columns, table_exists
 from content_profile import describe, forced_domains, profile_catalog
 from geo import device_zone, plausible_point
 from ollama_env import as_messages, estimate_tokens, request_ctx, was_truncated
 from timeutil import to_utc
-from translation import newest_db
 
 RULES_PATH = os.path.join(PROJECT_DIR, "prompts", "agent_rules.md")
 TRIAGE_BATCH = 10
@@ -56,6 +55,8 @@ ARTIFACT_RELIABILITY = {"fizyczna": "wysoka", "aktywność użytkownika": "śred
 BLIND_DECODERS = ("GPS HAL",)
 SKIPPED_ARTIFACT_SOURCES = ("place cache",)
 ARTIFACT_MODEL = "dekoder (bez modelu)"
+
+
 def locality_names(points):
     if not points:
         return []
@@ -208,15 +209,6 @@ def value_grounded(value, quote):
         any(quote_word[:max(3, len(value_word) - 3)] == value_word[:max(3, len(value_word) - 3)] for quote_word in quote_words) for value_word in value_words)
 
 
-def table_exists(db, name):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?",
-                      (name,)).fetchone() is not None
-
-
-def table_columns(db, name):
-    return [row[1] for row in db.execute(f'PRAGMA table_info("{name}")')]
-
-
 def load_records(db, copy_table, kind):
     lower_bound, upper_bound = copy_table + ":", copy_table + ";"
     if kind.startswith("key-value"):
@@ -255,6 +247,7 @@ def render_sample(keywords, records, key_value, priority_rows=()):
         merged = records[0][1]
         keys = sorted(merged, key=lambda key: not any(keyword in key.lower() for keyword in keywords))
         return "\n".join(f"{key} = {render_value(merged[key])}" for key in keys[:KV_SAMPLE_KEYS])
+
     def meaningful(record):
         return sum(1 for key, value in record.items() if any(keyword in key.lower() for keyword in keywords)
                    and value not in (None, "", 0, 0.0, "0") and not isinstance(value, dict))
@@ -276,7 +269,6 @@ class DomainAgent:
         self.system = f"{rules}\n\nTwoja dziedzina: szukasz {domain.goal}."
         self.seen = set()
         self.run_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
 
     def prepare_tables(self, use_tables=True, use_texts=True):
         fields = ", ".join(f"{field.name} REAL" if field.kind in ("latitude", "longitude", "number", "duration") else field.name
@@ -342,7 +334,6 @@ class DomainAgent:
             model or self.llm.model_name))
         return True
 
-
     def catalog(self):
         rows = self.db.execute("""SELECT copy_table, app, db_file, original_table, records, columns, kind,
                                          time_column, oldest_utc, newest_utc
@@ -361,7 +352,6 @@ class DomainAgent:
                    for word in words for key in self.domain.strong_keywords):
                 return True
         return False
-
 
     def inspect_schema(self):
         mapping = {field.name: {"type": "string"} for field in self.domain.fields}
@@ -445,6 +435,9 @@ class DomainAgent:
                                          if name in answer["mapping"]) if address_column(records, column)]
         system_rows = 0
         for artifact, record in records:
+            if self.domain.name == "polaczenia" and record.get("logtype") in (200, 300):
+                rejected += 1
+                continue
             if senders and (any(system_sender(record.get(column)) for column in senders)
                             or not any(meaningful(record.get(column)) for column in senders)):
                 system_rows += 1
@@ -468,7 +461,6 @@ class DomainAgent:
                                         else "żaden rekord nie przeszedł walidacji wartości")
         self.decide("tabela", table["copy_table"], table["app"], decision, summary, details, saved, rejected)
         print(f"  {position} {self.domain.name} – {label}: {decision} – zapisano {saved}, odrzucono {rejected}")
-
 
     def text_items(self):
         self.skipped_senders = {}
@@ -674,6 +666,7 @@ DECISION_COLUMNS = ("run_at", "domain", "stage", "copied_table", "db_file", "ori
 TABLE_STAGES = ("selekcja", "tabela", "weryfikacja")
 FTS_SUFFIXES = ("_content", "_segments", "_segdir", "_docsize", "_stat", "_config", "_data", "_idx")
 VERIFY_SAMPLE = 5
+DICTIONARY_MIN_ROWS = 500
 NOISE_KINDS = {
     "konfiguracja lub ustawienia": "parametry, flagi, listy dozwolonych",
     "pamięć podręczna, indeks lub kopia danych": "cache, indeksy wyszukiwania, bufory",
@@ -952,6 +945,13 @@ def verify_saved(db, llm, rules, agents, memory=None):
             if answer.get("kind") == domain.verify_label:
                 agent.decide("weryfikacja", copied_table, app, "potwierdzona", answer.get("opis"), saved=len(rows))
                 continue
+            if domain.name == "lokalizacje" and len(rows) < DICTIONARY_MIN_ROWS:
+                db.execute(f"UPDATE {domain.table} SET reliability = 'niska', reason = COALESCE(reason, '') || ? "
+                           "WHERE source = ? AND found_by = 'tabela'",
+                           (f" | weryfikacja: {answer.get('kind')} – obecność użytkownika niepotwierdzona", source))
+                agent.decide("weryfikacja", copied_table, app, "zachowana (niska)",
+                             f"{answer.get('kind')}: {answer.get('opis')}", saved=len(rows))
+                continue
             db.execute(f"DELETE FROM {domain.table} WHERE source = ? AND found_by = 'tabela'", (source,))
             agent.decide("weryfikacja", copied_table, app, "szum (weryfikacja)", f"{answer.get('kind')}: {answer.get('opis')}",
                          rejected=len(rows))
@@ -1168,7 +1168,8 @@ def run_verify_only(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, end
     try:
         ensure_decisions_table(db)
         agents = [DomainAgent(db, llm, DOMAINS[name], rules) for name in names if table_exists(db, DOMAINS[name].table)]
-        db.execute("DELETE FROM agent_decisions WHERE stage = 'weryfikacja'")
+        db.execute(f"DELETE FROM agent_decisions WHERE stage = 'weryfikacja' AND domain IN ({', '.join('?' * len(names))})",
+                   tuple(names))
         catalog = agents[0].catalog()
         print("Ponowne zastosowanie zapisanych mapowań kolumn (bez modelu)")
         reapply_saved(db, agents)
@@ -1209,7 +1210,7 @@ def main():
     parser.add_argument("--workers", type=int, default=OLLAMA_WORKERS,
                         help="równoległe zapytania do modelu; wymaga OLLAMA_NUM_PARALLEL >= workers")
     args = parser.parse_args()
-    database_path = args.db or newest_db(RESULTS_DIR, EXTRACTION_DIR)
+    database_path = args.db or newest_db()
     if not database_path or not os.path.exists(database_path):
         parser.error("nie znaleziono data.db - uruchom najpierw collect_extracted_data.py")
     names = [name.strip() for name in args.agents.split(",") if name.strip()]

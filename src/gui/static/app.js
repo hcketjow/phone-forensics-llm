@@ -1003,11 +1003,11 @@ function drawNetwork(container, network) {
     const anchor = phone ? "middle" : point.side < 0 ? "end" : point.side > 0 ? "start" : "middle";
     const dx = phone ? 0 : point.side < 0 ? -radius - 5 : point.side > 0 ? radius + 5 : 0;
     const dy = phone ? radius + 18 : point.side === 0 ? -radius - 5 : 4;
-    const title = phone ? `${node.label}${node.own_number ? ` – numer w drugim telefonie: …${node.own_number}` : ""}`
+    const title = phone ? `${node.label}${node.own_number ? ` – numer konta WhatsApp: ${node.own_number}` : ""}`
       : `${node.names.join(", ") || "bez nazwy"} (…${node.key})${node.shared ? ` – wspólny dla ${node.phones} telefonów` : ""}; ${node.interactions} wiad./poł.`;
     return `<g class="net-node ${phone ? "phone" : node.shared ? "shared" : "own"}"><circle cx="${point.x}" cy="${point.y}" r="${radius}"><title>${escapeHtml(title)}</title></circle>
       <text x="${point.x + dx}" y="${point.y + dy}" text-anchor="${anchor}" class="net-label ${phone ? "phone" : ""}">${escapeHtml(node.label)}</text>
-      ${phone && node.own_number ? `<text x="${point.x}" y="${point.y + radius + 34}" text-anchor="middle" class="net-sub">numer: …${escapeHtml(node.own_number)}</text>` : ""}</g>`;
+      ${phone && node.own_number ? `<text x="${point.x}" y="${point.y + radius + 34}" text-anchor="middle" class="net-sub">WhatsApp: ${escapeHtml(node.own_number)}</text>` : ""}</g>`;
   }).join("");
   const more = phones.filter((phone) => hidden[phone.id] > 0).map((phone) => {
     const point = position[phone.id];
@@ -1046,8 +1046,8 @@ async function renderLinks(root) {
     const names = Object.fromEntries(state.case.phones.map((phone) => [phone.id, phone.name]));
     if (direct) direct.innerHTML = network.direct.map((link) => `<div class="card direct-card mb-3">
         <b>${escapeHtml(names[link.phone_a])} ↔ ${escapeHtml(names[link.phone_b])}: bezpośrednia komunikacja – ${link.count} wiadomości</b>
-        <div class="small hint">${escapeHtml(names[link.phone_b])} jest zapisany w ${escapeHtml(names[link.phone_a])} pod numerem …${escapeHtml(link.number_of_b_in_a || "?")};
-          ${escapeHtml(names[link.phone_a])} w ${escapeHtml(names[link.phone_b])} pod numerem …${escapeHtml(link.number_of_a_in_b || "?")}.</div>
+        <div class="small hint">${escapeHtml(names[link.phone_b])} jest zapisany w ${escapeHtml(names[link.phone_a])} pod numerem ${escapeHtml(link.number_of_b_in_a || "?")};
+          ${escapeHtml(names[link.phone_a])} w ${escapeHtml(names[link.phone_b])} pod numerem ${escapeHtml(link.number_of_a_in_b || "?")}.</div>
         <ul class="small mb-0 mt-1">${link.examples.map((example) => `<li>${formatTime(example.time_utc)} · od ${escapeHtml(example.from)}: „${escapeHtml(example.text)}”</li>`).join("")}</ul></div>`).join("");
   }).catch((error) => { const box = findElement("#l-network", root); if (box) box.textContent = error.message; });
   api(`/api/cases/${state.caseId}/shared-clusters`).then((shared) => {
@@ -1180,7 +1180,7 @@ async function setupPeriodBar(root, caseId) {
   const describe = () => {
     const manual = period.from || period.to;
     info.textContent = manual
-      ? `Bielik przeczyta tylko teksty z okresu ${period.from || "początek"} – ${period.to || "koniec"}.`
+      ? `Wszystkie sprawdzenia tylko z okresu ${period.from || "początek"} – ${period.to || "koniec"}.`
       : period.auto ? "Cały zakres; data w pytaniu (np. „24 października”) zawęzi okres automatycznie." : "Cały zakres danych.";
     fromInput.max = toInput.value || fromInput.max; toInput.min = fromInput.value || toInput.min;
   };
@@ -1209,19 +1209,17 @@ async function renderChat(root, error = null) {
       <div>
         <div class="chat-tools">
           <span class="hint small">Bielik widzi: opis sprawy, ${ready}/${state.case.phones.length} przetworzonych telefonów z oznaczeniem związku,
-            wyliczone powiązania oraz teksty wskazane przy przeszukaniu wszystkich wiadomości i nagrań (przed każdą odpowiedzią,
-            zwykle 1–2 min). Odpowiedzi to pomoc, nie ustalenia.</span>
-          <span class="line"><button id="show-context" class="ghost small-btn">Pokaż fakty dla modelu</button>
-            <button id="clear-chat" class="ghost danger small-btn" ${busyNow ? "disabled" : ""}>Wyczyść rozmowę</button></span>
+            właścicieli telefonów i wyniki zapytań do bazy. Pytania o właściciela i „co X pisał” rozstrzyga kod,
+            pozostałe odpowiedzi (do ok. 1 min) sprawdź ze źródłami #n.</span>
+          <span class="line"><button id="clear-chat" class="ghost danger small-btn" ${busyNow ? "disabled" : ""}>Wyczyść rozmowę</button></span>
         </div>
-        <details class="context" id="context-box" hidden><summary>Fakty przekazane modelowi</summary><pre class="log"></pre></details>
         <div class="period-bar" id="period-bar">
           <span class="small"><b>Okres analizy:</b></span>
           <label class="small">od <input type="date" id="period-from"></label>
           <label class="small">do <input type="date" id="period-to"></label>
           <button type="button" class="ghost small-btn" id="period-all">Cały zakres</button>
           <button type="button" class="ghost small-btn" id="period-day" title="Ustaw „do” równe „od”">Jeden dzień</button>
-          <label class="small check"><input type="checkbox" id="period-auto"> rozpoznawaj datę z pytania (±1 dzień)</label>
+          <label class="small check"><input type="checkbox" id="period-auto"> rozpoznawaj datę z pytania</label>
           <span class="hint small" id="period-info"></span>
         </div>
         <form class="chat-form" id="chat-form">
@@ -1272,13 +1270,6 @@ async function renderChat(root, error = null) {
     await api(`/api/cases/${caseId}/chat`, { method: "DELETE" });
     toast("Wyczyszczono rozmowę");
     renderChat(root);
-  };
-  findElement("#show-context", root).onclick = async () => {
-    const box = findElement("#context-box", root);
-    const question = input.value.trim() || history.filter((message) => message.role === "user").pop()?.content || "";
-    const data = await api(`/api/cases/${caseId}/context?q=${encodeURIComponent(question)}`);
-    box.hidden = false; box.open = true;
-    findElement("pre", box).textContent = data.context;
   };
 }
 

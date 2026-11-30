@@ -1,11 +1,12 @@
-import math
 import os
 import re
 import sqlite3
+from functools import lru_cache
 from pathlib import Path
 
+from contact_names import lid_numbers, number_key
+from geo import haversine_km
 from gui.periods import in_period
-from ollama_env import estimate_tokens
 
 MAX_ROWS = 20000
 
@@ -30,9 +31,14 @@ def col(db, table, name, fallback="NULL"):
     return name if name in columns(db, table) else f"{fallback} AS {name}"
 
 
-def number_key(text):
-    digits = re.sub(r"\D", "", str(text or "").split("@")[0])
-    return digits[-9:] if 7 <= len(digits) <= 15 else None
+@lru_cache(maxsize=64)
+def lid_map_at(db_path, modified):
+    with open_ro(db_path) as db:
+        return lid_numbers(db)
+
+
+def lid_map(db_path):
+    return lid_map_at(db_path, os.path.getmtime(db_path))
 
 
 def overview(db_path):
@@ -180,26 +186,12 @@ def listed_file(db_path, path):
     return False
 
 
-def image_text(row):
-    description = row.get("translated_text") or row.get("description") or row.get("text")
-    parts = [f"opis: {description}" if description else "",
-             f"obiekty: {row['labels']}" if row.get("labels") else "",
-             f"tekst na obrazie: {row['ocr_text']}" if row.get("ocr_text") else ""]
-    return "; ".join(part for part in parts if part)
-
-
-def haversine_km(lat1, lon1, lat2, lon2):
-    first_latitude, second_latitude = math.radians(lat1), math.radians(lat2)
-    haversine_term = (math.sin((second_latitude - first_latitude) / 2) ** 2
-         + math.cos(first_latitude) * math.cos(second_latitude) * math.sin(math.radians(lon2 - lon1) / 2) ** 2)
-    return 6371 * 2 * math.asin(math.sqrt(haversine_term))
-
-
-def identifiers(db_path):
+def identifiers(db_path, extra_lids=None):
     found = {}
+    lids = {**(extra_lids or {}), **lid_map(db_path)}
 
     def add(key_source, label, kind):
-        key = number_key(key_source)
+        key = number_key(key_source, lids)
         if not key:
             return
         item = found.setdefault(key, {"labels": set(), "messages": 0, "calls": 0, "contact": False, "raw": set()})
@@ -316,47 +308,6 @@ def keywords(question):
     return stems[:12], numbers
 
 
-def snippets(phones, question, limit=20, period=None):
-    stems, numbers = keywords(question)
-    if not stems and not numbers:
-        return []
-    found = []
-    for phone in phones:
-        if not phone.get("db_path") or not os.path.exists(phone["db_path"]):
-            continue
-        with open_ro(phone["db_path"]) as db:
-            sources = []
-            if has_table(db, "messages"):
-                translated = col(db, "messages", "translated_text")
-                sources.append(("wiadomość", f"""SELECT time_utc, COALESCE(contact_name, contact) AS who,
-                    direction, body AS text, {translated}, source, artifact FROM messages LIMIT {MAX_ROWS}"""))
-            if has_table(db, "transcriptions"):
-                translated = col(db, "transcriptions", "translated_text")
-                sources.append(("nagranie", f"""SELECT file_time_utc AS time_utc, name AS who, NULL AS direction,
-                    text, {translated}, app AS source, artifact FROM transcriptions"""))
-            if has_table(db, "calls"):
-                sources.append(("połączenie", """SELECT time_utc, COALESCE(contact_name, number) AS who, direction,
-                    number || ' (' || COALESCE(duration_s, 0) || ' s)' AS text, NULL AS translated_text, source,
-                    artifact FROM calls"""))
-            if has_table(db, "image_analysis"):
-                fields = ", ".join(col(db, "image_analysis", name) for name in ("translated_text", "ocr_text", "labels"))
-                sources.append(("obraz", f"""SELECT COALESCE(taken_utc, file_time_utc) AS time_utc, name AS who,
-                    NULL AS direction, description AS text, {fields}, app AS source, artifact FROM image_analysis"""))
-            for kind, query in sources:
-                for row in db.execute(query):
-                    if kind == "obraz":
-                        row = {**dict(row), "text": image_text(dict(row)), "translated_text": None}
-                    haystack = strip_pl(" ".join(str(value) for value in (row["text"], row["translated_text"], row["who"]) if value))
-                    score = sum(stem in haystack for stem in stems)
-                    if numbers:
-                        digits = re.sub(r"\D", "", haystack)
-                        score += sum(2 for number in numbers if number in digits)
-                    if score and in_period(row["time_utc"], period):
-                        found.append((score, {"phone": phone["name"], "kind": kind, **dict(row)}))
-    found.sort(key=lambda entry: (-entry[0], entry[1]["time_utc"] or ""))
-    return [item for _, item in found[:limit]]
-
-
 def text_items(phones, period=None):
     items = []
     for phone in phones:
@@ -396,180 +347,9 @@ def case_range(phones):
     return {"first": min(times)[:10] if times else None, "last": max(times)[:10] if times else None}
 
 
-DIRECTIONS = {"sent": "wysłana do", "received": "od", "outgoing": "wychodzące do", "incoming": "przychodzące od"}
-
-
 INDEX_TABLE = "agent_indeks"
-DOMAIN_LABELS = {"lokalizacje": "miejsce", "osoby": "osoba", "konta": "konto", "wiadomosci": "wiadomość",
-                 "polaczenia": "połączenie", "przegladanie": "internet", "aktywnosc": "aplikacja",
-                 "urzadzenie": "urządzenie", "kalendarz": "kalendarz", "media": "plik"}
-
-
-def index_query(question):
-    stems, numbers = keywords(question)
-    terms = [f'"{stem}"*' for stem in stems] + [f'"{number[-9:]}"' for number in numbers]
-    return " OR ".join(terms)
-
-
-def index_hits(phones, question, period=None, limit=30):
-    query = index_query(question)
-    if not query:
-        return []
-    found = []
-    for phone in phones:
-        if not phone.get("db_path") or not os.path.exists(phone["db_path"]):
-            continue
-        with open_ro(phone["db_path"]) as db:
-            if not has_table(db, INDEX_TABLE):
-                continue
-            try:
-                rows = db.execute(f"SELECT domain, time_utc, text, bm25({INDEX_TABLE}) AS score FROM {INDEX_TABLE} "
-                                  f"WHERE {INDEX_TABLE} MATCH ? ORDER BY score LIMIT ?", (query, limit * 4)).fetchall()
-            except sqlite3.OperationalError:
-                continue
-        for row in rows:
-            if period and row["time_utc"] and not in_period(row["time_utc"], period):
-                continue
-            found.append({"phone": phone["name"], "domain": row["domain"], "time_utc": row["time_utc"],
-                          "text": row["text"], "score": row["score"]})
-    found.sort(key=lambda entry: entry["score"])
-    return found[:limit]
-
-
-def agent_summary(db_path, limit=8):
-    with open_ro(db_path) as db:
-        identities = (db.execute("SELECT label, phones, emails, messages, calls, first_utc, last_utc FROM agent_tozsamosci "
-                                 "ORDER BY COALESCE(messages, 0) + 3 * COALESCE(calls, 0) DESC, records DESC LIMIT ?",
-                                 (limit,)).fetchall() if has_table(db, "agent_tozsamosci") else [])
-        places = (db.execute("SELECT label, latitude, longitude, records, days, first_utc, last_utc, reliability "
-                             "FROM agent_miejsca ORDER BY records DESC LIMIT ?", (limit,)).fetchall()
-                  if has_table(db, "agent_miejsca") else [])
-    return [dict(row) for row in identities], [dict(row) for row in places]
-
-
-def format_item(item, limit=260):
-    text = item.get("text") or ""
-    if item.get("translated_text") and item["translated_text"] != text:
-        text = f"{text} [tłumaczenie: {item['translated_text']}]"
-    direction = DIRECTIONS.get(item.get("direction") or "", "")
-    return (f"[{item['phone']} | {item.get('time_utc') or 'bez czasu'} | {item['kind']} {direction} {item.get('who') or ''}] "
-            f"{clip(text, limit)}")
 
 
 def clip(text, limit):
     text = re.sub(r"\s+", " ", str(text or "")).strip()
     return text if len(text) <= limit else text[:limit - 1] + "…"
-
-
-def chat_context(case, phones, question, screened=None, screened_total=None, budget_tokens=5000,
-                 screened_method=None, extra_sections=(), period=None, period_note=None):
-    parts, used, skipped = [], 0, 0
-
-    def add(line, force=False):
-        nonlocal used, skipped
-        tokens = estimate_tokens(line)
-        if not force and used + tokens > budget_tokens:
-            skipped += 1
-            return False
-        parts.append(line)
-        used += tokens
-        return True
-
-    add(f"SPRAWA: {case['name']}", True)
-    add(f"Opis: {clip(case.get('description') or '(brak)', 600)}", True)
-    add("TELEFONY W SPRAWIE:", True)
-    for phone in phones:
-        line = f"- {phone['name']}: {phone['relation_label']}"
-        if phone.get("note"):
-            line += f"; notatka śledczego: {clip(phone['note'], 300)}"
-        if phone.get("db_path") and os.path.exists(phone["db_path"]):
-            summary = overview(phone["db_path"])
-            line += (f"; wiadomości {summary['messages']}, połączenia {summary['calls']}, kontakty {summary['contacts']}, "
-                     f"osoby (agent) {summary['agent_osoby']}, miejsca (agent) {summary['agent_lokalizacje']}")
-            if summary.get("messages_range") and summary["messages_range"][0]:
-                line += f"; wiadomości od {summary['messages_range'][0]} do {summary['messages_range'][1]}"
-        else:
-            line += f"; dane jeszcze nieprzetworzone (status: {phone['status']})"
-        add(line, True)
-
-    if period:
-        add(f"OKRES ANALIZY: {period[0]} – {period[1]} ({period_note or 'wybrany'}). Przeczytano i dopasowano tylko "
-            "wiadomości, nagrania i połączenia z tego okresu; podsumowania (skupiska, tematy, kontakty) obejmują "
-            "cały zakres danych.", True)
-    shown = set()
-    if screened is not None:
-        how = screened_method or f"model przejrzał WSZYSTKIE {screened_total} wiadomości i transkrypcji nagrań w sprawie"
-        add(f"WYNIK PRZESZUKANIA: {how}; wskazane jako istotne dla pytania ({len(screened)}):", True)
-        if not screened:
-            add("- żaden tekst nie został wskazany jako istotny", True)
-        for entry in screened:
-            if add("- " + format_item(entry, 220)):
-                shown.add((entry["phone"], entry.get("artifact")))
-    hits = index_hits(phones, question, period)
-    if hits:
-        add("ZNALEZISKA AGENTÓW PASUJĄCE DO PYTANIA (indeks tabel agent_*, dane z całego telefonu):")
-        for entry in hits:
-            add(f"- [{entry['phone']} | {entry['time_utc'] or 'bez czasu'} | {DOMAIN_LABELS.get(entry['domain'], entry['domain'])}] "
-                f"{clip(entry['text'], 240)}")
-    found = [snippet for snippet in snippets(phones, question, period=period) if (snippet["phone"], snippet.get("artifact")) not in shown]
-    if found:
-        add("FRAGMENTY ZAWIERAJĄCE SŁOWA Z PYTANIA:")
-        for entry in found[:15]:
-            add("- " + format_item(entry, 220))
-
-    link = links(phones)
-    add("WSPÓLNE NUMERY / IDENTYFIKATORY MIĘDZY TELEFONAMI (wyliczone automatycznie):")
-    shared_ids = link["shared_identifiers"][:15]
-    for entry in shared_ids:
-        per_phone = "; ".join(f"{phone_info['phone']}: {phone_info['messages']} wiad., {phone_info['calls']} poł."
-                              f"{', w kontaktach' if phone_info['in_contacts'] else ''}" for phone_info in entry["phones"])
-        add(f"- numer …{entry['key']} ({', '.join(entry['labels']) or 'bez nazwy'}): {per_phone}")
-    if not link["shared_identifiers"]:
-        add("- brak wspólnych numerów")
-    add("WSPÓLNE MIEJSCA MIĘDZY TELEFONAMI:")
-    for entry in link["shared_places"][:10]:
-        how = "ta sama nazwa" if entry["same_name"] else f"{entry['distance_km']} km od siebie"
-        add(f"- {entry['phone_a']}: {entry['point_a']['place'] or 'pozycja'} ({entry['point_a']['time_utc'] or 'bez czasu'}) | "
-            f"{entry['phone_b']}: {entry['point_b']['place'] or 'pozycja'} ({entry['point_b']['time_utc'] or 'bez czasu'}) – {how}")
-    if not link["shared_places"]:
-        add("- brak wspólnych miejsc")
-
-    for title, lines in extra_sections:
-        if add(title):
-            for line in lines:
-                add(line)
-
-    for phone in phones:
-        if not phone.get("db_path") or not os.path.exists(phone["db_path"]):
-            continue
-        identities, places = agent_summary(phone["db_path"])
-        if identities:
-            add(f"TELEFON {phone['name']} – osoby połączone przez agentów (numer, e-mail, nazwa = jedna osoba):")
-            for person in identities:
-                add(f"- {person['label']} (tel. {person['phones'] or '-'}; e-mail {person['emails'] or '-'}): "
-                    f"{person['messages'] or 0} wiad., {person['calls'] or 0} poł., "
-                    f"{(person['first_utc'] or '?')[:10]} – {(person['last_utc'] or '?')[:10]}")
-        if places:
-            add(f"TELEFON {phone['name']} – miejsca połączone przez agentów (wszystkie źródła):")
-            for place in places:
-                coords = f" [{place['latitude']:.4f}, {place['longitude']:.4f}]" if place["latitude"] is not None else ""
-                add(f"- {place['label']}{coords}: {place['records']} wpisów, {place['days']} dni, "
-                    f"{(place['first_utc'] or 'bez czasu')[:16]} – {(place['last_utc'] or '')[:16]}, wiarygodność {place['reliability']}")
-    for phone in phones:
-        if not phone.get("db_path") or not os.path.exists(phone["db_path"]):
-            continue
-        add(f"TELEFON {phone['name']} – najczęstsze kontakty:")
-        ids = identifiers(phone["db_path"])
-        for key, counts in sorted(ids.items(), key=lambda entry: -(entry[1]["messages"] + 3 * entry[1]["calls"]))[:8]:
-            add(f"- …{key} ({', '.join(sorted(counts['labels'])[:2]) or 'bez nazwy'}): {counts['messages']} wiad., {counts['calls']} poł.")
-    for phone in phones:
-        if not phone.get("db_path") or not os.path.exists(phone["db_path"]):
-            continue
-        add(f"TELEFON {phone['name']} – miejsca:")
-        for location in locations(phone["db_path"])[:12]:
-            coords = (f" [{location['latitude']:.4f}, {location['longitude']:.4f}]" if location["latitude"] is not None else "")
-            add(f"- {location['time_utc'] or 'bez czasu'}: {location['place'] or location['address'] or 'pozycja'}{coords}, "
-                f"wiarygodność {location['reliability']}")
-    if skipped:
-        parts.append(f"[Z braku miejsca w oknie modelu pominięto {skipped} pozycji – to wybór, nie pełne dane.]")
-    return "\n".join(parts)

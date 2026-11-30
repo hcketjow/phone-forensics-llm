@@ -1,9 +1,7 @@
 import offline_mode
 import argparse
-import glob
 import math
 import os
-import re
 import sqlite3
 import subprocess
 
@@ -11,23 +9,8 @@ import numpy
 import torch
 from faster_whisper import WhisperModel
 
-from adapters import (
-    CONFIDENCE_MIN, EXTRACTION_DIR, NO_SPEECH_MAX, RESULTS_DIR, TRANSCRIPTIONS, WHISPER_MODEL,
-)
-
-
-def newest_db(results_dir, extraction_dir=None):
-    database_paths = sorted(glob.glob(os.path.join(results_dir, "*", "data.db")), key=os.path.getmtime)
-    if extraction_dir:
-        extraction_name = os.path.basename(os.path.dirname(os.path.abspath(extraction_dir)))
-        result_prefix = re.sub(r"[^\w\-.]", "_", extraction_name) + "_"
-        matching_paths = [
-            path for path in database_paths
-            if os.path.basename(os.path.dirname(path)).startswith(result_prefix)
-        ]
-        if matching_paths:
-            return matching_paths[-1]
-    return database_paths[-1] if database_paths else None
+from databases import newest_db
+from adapters import CONFIDENCE_MIN, NO_SPEECH_MAX, TRANSCRIPTIONS, WHISPER_MODEL
 
 
 def load_model():
@@ -166,7 +149,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("db", nargs="?", default=None, help="data.db runu (domyslnie: najnowszy w data/results)")
     command_line_arguments = parser.parse_args()
-    database_path = command_line_arguments.db or newest_db(RESULTS_DIR, EXTRACTION_DIR)
+    database_path = command_line_arguments.db or newest_db()
     if not database_path or not os.path.exists(database_path):
         parser.error("nie znaleziono data.db - uruchom najpierw collect_extracted_data.py albo podaj sciezke")
     run(database_path)

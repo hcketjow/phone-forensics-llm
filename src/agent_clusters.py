@@ -9,6 +9,7 @@ import numpy
 from sklearn.cluster import DBSCAN
 
 from agent_domains import DOMAINS
+from databases import ensure_column, table_columns, table_exists
 
 PLACE_RADIUS_KM = 0.15
 DUPLICATE_MESSAGE_S = 300
@@ -17,7 +18,7 @@ INDEX_TABLE = "agent_indeks"
 PLACES_TABLE = "agent_miejsca"
 IDENTITIES_TABLE = "agent_tozsamosci"
 STREET_PREFIX = re.compile(r"^(ul|ulica|al|aleja|aleje|pl|plac|os|osiedle)\.?\s+")
-SKIPPED_INDEX_COLUMNS = {"cluster_id", "identity_id", "duplicate_of", "model", "artifact", "found_by"}
+SKIPPED_INDEX_COLUMNS = {"cluster_id", "identity_id", "duplicate_of", "model", "artifact", "found_by", "category", "reason", "direction"}
 
 
 def plain(text):
@@ -54,19 +55,6 @@ def seconds(time_utc):
         return None
 
 
-def table_exists(db, name):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone() is not None
-
-
-def columns_of(db, table):
-    return [row[1] for row in db.execute(f'PRAGMA table_info("{table}")')]
-
-
-def ensure_column(db, table, column, kind="INTEGER"):
-    if column not in columns_of(db, table):
-        db.execute(f'ALTER TABLE "{table}" ADD COLUMN {column} {kind}')
-
-
 class UnionFind:
     def __init__(self):
         self.parent = {}
@@ -86,7 +74,7 @@ def cluster_places(db):
     table = DOMAINS["lokalizacje"].table
     if not table_exists(db, table):
         return 0
-    ensure_column(db, table, "cluster_id")
+    ensure_column(db, table, "cluster_id", "INTEGER")
     rows = db.execute(f"SELECT rowid, time_utc, latitude, longitude, place, address, reliability, found_by, source "
                       f"FROM {table}").fetchall()
     with_coords = [row for row in rows if row[2] is not None and row[3] is not None]
@@ -164,7 +152,7 @@ def cluster_identities(db):
     key_to_identity = {}
     for table in (people, accounts):
         if table_exists(db, table):
-            ensure_column(db, table, "identity_id")
+            ensure_column(db, table, "identity_id", "INTEGER")
     for number, (root, members) in enumerate(sorted(identities.items(), key=lambda item: -len(item[1])), 1):
         keys = set().union(*(member[3] for member in members))
         for key in keys:
@@ -190,7 +178,7 @@ def link_contacts(db, key_to_identity):
         table = DOMAINS[domain].table
         if not table_exists(db, table):
             continue
-        ensure_column(db, table, "identity_id")
+        ensure_column(db, table, "identity_id", "INTEGER")
         updates = []
         for row in db.execute(f"SELECT rowid, {', '.join(columns)} FROM {table}"):
             identity = None
@@ -220,7 +208,7 @@ def mark_duplicates(db, domain, key_columns, window_s):
     table = DOMAINS[domain].table
     if not table_exists(db, table):
         return 0
-    ensure_column(db, table, "duplicate_of")
+    ensure_column(db, table, "duplicate_of", "INTEGER")
     db.execute(f"UPDATE {table} SET duplicate_of = NULL")
     reliability_rank = "CASE reliability WHEN 'wysoka' THEN 0 WHEN 'średnia' THEN 1 ELSE 2 END"
     rows = db.execute(f"SELECT rowid, time_utc, {', '.join(key_columns)} FROM {table} "
@@ -258,7 +246,7 @@ def build_index(db):
     for domain in DOMAINS.values():
         if not table_exists(db, domain.table):
             continue
-        names = columns_of(db, domain.table)
+        names = table_columns(db, domain.table)
         db.execute(f"CREATE INDEX IF NOT EXISTS {domain.table}_time ON {domain.table} (time_utc)")
         for column in ("cluster_id", "identity_id"):
             if column in names:

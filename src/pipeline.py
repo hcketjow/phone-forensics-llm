@@ -1,26 +1,18 @@
 import argparse
-import gc
 import os
 import shutil
 import sqlite3
 from datetime import datetime
 
-import torch
 
 from adapters import EXTRACTION_DIR, OLLAMA_NUM_GPU, OLLAMA_WORKERS, RESULTS_DIR
 from agent_domains import DOMAINS
 from agents import run_agents
 from ocr import run as recognize_text
 from collect_extracted_data import extract
-from images import run as analyze_images
+from images import free_gpu, run as analyze_images
 from transcription import run as transcribe
 from translation import TlumaczLLM, translate_table
-
-
-def free_gpu():
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
 
 
 def existing_database(path):

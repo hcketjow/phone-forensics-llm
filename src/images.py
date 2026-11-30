@@ -1,6 +1,6 @@
 import offline_mode
 import argparse
-import glob
+import gc
 import os
 import sqlite3
 from collections import Counter
@@ -10,22 +10,9 @@ from PIL import Image
 from transformers import BlipForConditionalGeneration, BlipProcessor
 from ultralytics import YOLO
 
-from adapters import (
-    CAPTION_MAX_TOKENS,
-    CAPTION_MODEL,
-    DETECTIONS,
-    IMAGE_ANALYSIS,
-    LABELS_PL,
-    OBRAZY_OPIS,
-    RESULTS_DIR,
-    YOLO_PROG,
-    YOLO_WAGI,
-)
-
-
-def newest_db(results_dir):
-    database_paths = sorted(glob.glob(os.path.join(results_dir, "*", "data.db")), key=os.path.getmtime)
-    return database_paths[-1] if database_paths else None
+from databases import newest_db
+from adapters import (CAPTION_MAX_TOKENS, CAPTION_MODEL, DETECTIONS, IMAGE_ANALYSIS,
+    LABELS_PL, OBRAZY_OPIS, YOLO_PROG, YOLO_WAGI)
 
 
 def resolve_image(database_path, exported_path, original_path, application, file_name):
@@ -97,6 +84,7 @@ def caption(caption_processor, caption_model, device, image_path):
 
 
 def free_gpu():
+    gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
@@ -176,7 +164,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("db", nargs="?", default=None, help="data.db runu (domyslnie: najnowszy w data/results)")
     command_line_arguments = parser.parse_args()
-    database_path = command_line_arguments.db or newest_db(RESULTS_DIR)
+    database_path = command_line_arguments.db or newest_db()
     if not database_path or not os.path.exists(database_path):
         parser.error("nie znaleziono data.db - uruchom najpierw collect_extracted_data.py albo podaj sciezke")
     run(database_path)

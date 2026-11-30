@@ -5,26 +5,21 @@ import os
 import re
 import shutil
 import threading
+import traceback
 import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-import requests
-
-from adapters import BIELIK_MODEL, PROJECT_DIR
-from gui import analysis, clusters, embeddings, jobs, periods, screening, store, tools, topics
+from adapters import BIELIK_MODEL, OLLAMA_NUM_GPU, PROJECT_DIR
+from gui import analysis, clusters, embeddings, jobs, store, tools, topics
 from ollama_env import estimate_tokens, request_ctx
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 CHAT_PROMPT = os.path.join(PROJECT_DIR, "prompts", "case_chat.md")
-CHAT_TOOLS_PROMPT = os.path.join(PROJECT_DIR, "prompts", "case_chat_tools.md")
-TOOLS_OPTIONS = {"temperature": 0, "num_ctx": 8192, "num_predict": 1200, "repeat_penalty": 1.1}
 OLLAMA = "http://127.0.0.1:11434"
-CHAT_OPTIONS = {"temperature": 0.2, "num_ctx": 8192, "num_predict": 1200, "repeat_penalty": 1.1}
+CHAT_OPTIONS = {"temperature": 0, "num_ctx": 8192, "num_predict": 1200, "repeat_penalty": 1.1, "num_gpu": OLLAMA_NUM_GPU}
 CHAT_HISTORY_TURNS = 6
-FULL_SCREEN_MAX = 600
-POOL_MIN, POOL_SHARE = 150, 0.30
 CHAT_HISTORY_TOKENS = 1500
 UPLOADS = {}
 PENDING = {}
@@ -62,38 +57,12 @@ def case_or_404(case_id):
     return case
 
 
-def case_extras(case):
-    phones = [phone for phone in case["phones"] if phone.get("db_path") and os.path.exists(phone["db_path"])]
-    sections = []
-    shared = clusters.shared_clusters(phones)
-    if len(phones) > 1:
-        lines = [f"- {entry['phone_a']}: {entry['cluster_a']['label']} ({entry['cluster_a']['count']} poz., {entry['cluster_a']['days']} dni) | {entry['phone_b']}: "
-                 f"{entry['cluster_b']['label']} ({entry['cluster_b']['count']} poz., {entry['cluster_b']['days']} dni) – {entry['distance_km'] * 1000:.0f} m; "
-                 f"wspólne dni: {', '.join(entry['common_dates']) or 'brak'}" for entry in shared[:10]]
-        sections.append(("WSPÓLNE SKUPISKA MIEJSC (klastry pozycji obu telefonów do 300 m od siebie):", lines or ["- brak"]))
-    for phone in phones:
-        data = topics.cached(phone) if embeddings.available(OLLAMA) else None
-        if data and data.get("topics"):
-            sections.append((f"TELEFON {phone['name']} – tematy rozmów (grupy wiadomości wg treści):",
-                             [f"- {topic['label']} ({topic['count']} tekstów, {(topic['first_utc'] or '?')[:10]}–{(topic['last_utc'] or '?')[:10]}, "
-                              f"z: {', '.join(topic['contacts'][:3]) or '?'}): {topic['description']}" for topic in data["topics"]]))
-    for phone in phones:
-        found = clusters.location_clusters(phone["db_path"])["clusters"][:8]
-        if found:
-            sections.append((f"TELEFON {phone['name']} – stałe miejsca (skupiska pozycji, pora dnia wg czasu lokalnego):",
-                             [f"- {cluster['label']} [{cluster['latitude']:.4f}, {cluster['longitude']:.4f}]: {cluster['count']} poz., {cluster['days']} dni, "
-                              f"pora: {', '.join(f'{daypart} {count}' for daypart, count in cluster['dayparts'].items() if count) or 'brak czasu'}, "
-                              f"wiarygodność {cluster['reliability']}" for cluster in found]))
-    return sections
-
-
 class Handler(BaseHTTPRequestHandler):
     server_version = "PhoneForensics/1.0"
 
     def log_message(self, message_format, *args):
         if args and str(args[1]).startswith(("4", "5")):
             super().log_message(message_format, *args)
-
 
     def send_json(self, data, status=200):
         body = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
@@ -167,14 +136,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         self.handle_method("DELETE")
 
-
     def static(self, path):
         name = "index.html" if path in ("/", "") else path.lstrip("/")
         file_path = os.path.join(STATIC_DIR, name)
         if not inside(file_path, [STATIC_DIR]):
             raise ApiError(404, "nie ma takiego pliku")
         self.send_file(file_path)
-
 
     def cases_list(self, query):
         self.send_json(store.list_cases())
@@ -199,7 +166,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def case_links(self, query, case_id):
         self.send_json(analysis.links(case_or_404(case_id)["phones"]))
-
 
     def detected(self, query):
         self.send_json(jobs.detected_extractions())
@@ -250,7 +216,6 @@ class Handler(BaseHTTPRequestHandler):
         case_or_404(data.get("case_id", 0))
         phone_id = jobs.enqueue_uploaded(int(data["case_id"]), target, data.get("name"))
         self.send_json(store.get_phone(phone_id), 201)
-
 
     def phone_update(self, query, phone_id):
         phone_or_404(phone_id)
@@ -342,7 +307,6 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(403, "plik spoza danych tego telefonu")
         self.send_file(path if os.path.isabs(path) else os.path.join(PROJECT_DIR, path))
 
-
     def chat_get(self, query, case_id):
         case_or_404(case_id)
         with PENDING_LOCK:
@@ -363,8 +327,7 @@ class Handler(BaseHTTPRequestHandler):
         if not question:
             raise ApiError(400, "pusta wiadomość")
         manual = (data.get("date_from") or None, data.get("date_to") or None)
-        options = {"period": manual if any(manual) else None, "auto_period": data.get("auto_period", True),
-                   "mode": data.get("mode") or "tools"}
+        options = {"period": manual if any(manual) else None, "auto_period": data.get("auto_period", True)}
         with PENDING_LOCK:
             if case["id"] in PENDING:
                 raise ApiError(409, "Bielik jeszcze odpowiada na poprzednie pytanie")
@@ -375,7 +338,7 @@ class Handler(BaseHTTPRequestHandler):
             with PENDING_LOCK:
                 PENDING.pop(case["id"], None)
 
-    def stream_answer(self, case, question, options=None):
+    def stream_answer(self, case, question, options):
         history = []
         for stored_message in reversed(store.chat_history(case["id"])[-CHAT_HISTORY_TURNS * 2:]):
             if sum(estimate_tokens(kept["content"]) for kept in history) + estimate_tokens(stored_message["content"]) > CHAT_HISTORY_TOKENS:
@@ -387,14 +350,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.client_connected = True
-        answer = []
 
         def emit(**event):
             with PENDING_LOCK:
-                if "status" in event:
-                    PENDING[case["id"]]["status"] = event["status"]
-                if "text" in event:
-                    PENDING[case["id"]]["text"] = "".join(answer)
+                PENDING[case["id"]].update(event)
             if self.client_connected:
                 try:
                     self.wfile.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
@@ -403,100 +362,16 @@ class Handler(BaseHTTPRequestHandler):
                     self.client_connected = False
 
         try:
-            if (options or {}).get("mode") == "tools":
-                with open(CHAT_TOOLS_PROMPT, encoding="utf-8") as prompt_file:
-                    rules = prompt_file.read().strip()
-                text = tools.answer(case, question, history, rules, OLLAMA, BIELIK_MODEL,
-                                    {**TOOLS_OPTIONS, "num_ctx": request_ctx(TOOLS_OPTIONS["num_ctx"])}, emit)
-                answer.append(text)
-                emit(text=text)
-                self.close_connection = True
-                return
             with open(CHAT_PROMPT, encoding="utf-8") as prompt_file:
                 rules = prompt_file.read().strip()
-            llm = screening.client(BIELIK_MODEL, OLLAMA, CHAT_OPTIONS["num_ctx"])
-            search_question = question
-            if history:
-                emit(status="Doprecyzowuję pytanie na podstawie rozmowy…")
-                search_question = screening.standalone_question(llm, history, question)
-            options = options or {}
-            period, period_note = options.get("period"), "ustawiony ręcznie"
-            span = analysis.case_range(case["phones"])
-            if period:
-                period = (period[0] or span["first"], period[1] or span["last"])
-            elif options.get("auto_period", True):
-                default_year = int((span["last"] or store.now())[:4])
-                period, period_note = periods.detect(search_question, default_year), "rozpoznany z pytania, ±1 dzień"
-            all_count = len(analysis.text_items(case["phones"]))
-            items = analysis.text_items(case["phones"], period)
-            if period:
-                emit(status=f"Okres {periods.describe(period)} ({period_note}): {len(items)} z {all_count} tekstów…")
-            scope = f" z okresu {periods.describe(period)}" if period else ""
-            candidates, method = items, f"Bielik przeczytał wszystkie {len(items)} wiadomości i transkrypcji nagrań{scope}"
-            if items and embeddings.available(OLLAMA):
-                emit(status="Wyszukiwanie semantyczne: Bielik pisze przykładowe wiadomości pasujące do pytania…")
-                examples = embeddings.hyde_examples(llm, search_question)
-                emit(status="Wyszukiwanie semantyczne: porównywanie z wiadomościami (embeddingi)…")
-                order, _ = embeddings.rank(search_question, examples, items, OLLAMA, progress=lambda done, total: emit(
-                    status=f"Liczenie embeddingów nowych tekstów (jednorazowo): {done}/{total}…"))
-                ranked = [items[index] for index in order]
-                if len(items) <= FULL_SCREEN_MAX:
-                    candidates = ranked
-                else:
-                    pool = max(POOL_MIN, int(len(items) * POOL_SHARE))
-                    keyword_keys = {(snippet["phone"], snippet.get("artifact"))
-                                    for snippet in analysis.snippets(case["phones"], search_question, 200, period)}
-                    candidates = ranked[:pool] + [item for item in ranked[pool:] if (item["phone"], item.get("artifact")) in keyword_keys]
-                    method = (f"Bielik przeczytał {len(candidates)} z {len(items)} tekstów{scope}: najbliższe pytaniu według "
-                              "embeddingów (z przykładami HyDE) oraz zawierające słowa z pytania")
-            emit(status=f"Bielik czyta {len(candidates)} wiadomości i nagrań…")
-            result = screening.screen(
-                llm, search_question, candidates,
-                progress=lambda done, total: emit(status=f"Bielik czyta {len(candidates)} wiadomości i nagrań… "
-                                                         f"partia {done}/{total}"))
-            screened = result["relevant"] if result else None
-            emit(status=f"Znaleziono {len(screened)} istotnych tekstów – Bielik pisze odpowiedź…"
-                 if screened is not None else "Bielik pisze odpowiedź…")
-            budget = (CHAT_OPTIONS["num_ctx"] - CHAT_OPTIONS["num_predict"] - 200 - estimate_tokens(rules)
-                      - sum(estimate_tokens(message["content"]) for message in history) - 2 * estimate_tokens(question))
-            context = analysis.chat_context(case, case["phones"], search_question, screened=screened,
-                                            screened_total=len(items), budget_tokens=max(1500, budget),
-                                            screened_method=method, extra_sections=case_extras(case),
-                                            period=period, period_note=period_note)
-            if result and result["failed_batches"]:
-                context += (f"\nUWAGA: {result['failed_batches']} z {result['batches']} partii tekstów nie udało się "
-                            "przejrzeć – wynik przeszukania może być niepełny.")
-            if search_question != question:
-                context += f"\nPytanie śledczego w pełnej formie: {search_question}"
-            dialog = "\n".join(f"{'Śledczy' if message['role'] == 'user' else 'Asystent'}: {message['content']}" for message in history)
-            prompt = (f"ZASADY:\n{rules}\n\nFAKTY O SPRAWIE:\n{context}\n\n"
-                      + (f"DOTYCHCZASOWA ROZMOWA:\n{dialog}\n\n" if dialog else "")
-                      + f"PYTANIE ŚLEDCZEGO: {question}")
-            messages = [{"role": "user", "content": prompt}]
-            options = {**CHAT_OPTIONS, "num_ctx": request_ctx(CHAT_OPTIONS["num_ctx"])}
-            with requests.post(f"{OLLAMA}/api/chat", json={"model": BIELIK_MODEL, "messages": messages,
-                                                           "stream": True, "options": options},
-                               stream=True, timeout=600) as response:
-                response.raise_for_status()
-                for line in response.iter_lines():
-                    if not line:
-                        continue
-                    piece = json.loads(line).get("message", {}).get("content", "")
-                    if piece:
-                        answer.append(piece)
-                        emit(text=piece)
-        except (requests.RequestException, ValueError, OSError) as error:
-            message = f"\n[błąd: {error}]"
-            answer.append(message)
-            emit(text=message)
-        finally:
-            if answer:
-                store.add_chat(case["id"], "assistant", "".join(answer))
+            text = tools.answer(case, question, history, rules, OLLAMA, BIELIK_MODEL,
+                                {**CHAT_OPTIONS, "num_ctx": request_ctx(CHAT_OPTIONS["num_ctx"])}, emit, **options)
+            store.add_chat(case["id"], "assistant", text)
+        except Exception as error:
+            traceback.print_exc()
+            text = f"[błąd: {type(error).__name__}: {error}]"
+        emit(text=text)
         self.close_connection = True
-
-    def chat_context_preview(self, query, case_id):
-        case = case_or_404(case_id)
-        self.send_json({"context": analysis.chat_context(case, case["phones"], query.get("q", ""))})
 
 
 ID_PATTERN = r"(\d+)"
@@ -511,7 +386,6 @@ ROUTES = [
     (rf"/api/cases/{ID_PATTERN}/chat", "GET", Handler.chat_get),
     (rf"/api/cases/{ID_PATTERN}/chat", "POST", Handler.chat_post),
     (rf"/api/cases/{ID_PATTERN}/chat", "DELETE", Handler.chat_clear),
-    (rf"/api/cases/{ID_PATTERN}/context", "GET", Handler.chat_context_preview),
     (r"/api/detected", "GET", Handler.detected),
     (rf"/api/phones/{ID_PATTERN}/start", "POST", Handler.phone_start),
     (r"/api/uploads", "POST", Handler.upload_start),

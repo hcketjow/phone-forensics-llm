@@ -40,10 +40,27 @@ nową wersję bazy `data.db` wraz z kopiami katalogów `Photos` i `Voices`, jeś
 
 Dostępne są przełączniki `--skip-images`, `--skip-transcription` i `--skip-translation`.
 
-## Agenci LLM (lokalizacje, osoby)
+## Agenci LLM
 
-Zamiast ręcznie wskazywać tabele i kolumny, agenci sami przeszukują `data.db` i zapisują
-znalezione dane do tabel `agent_lokalizacje` i `agent_osoby`:
+Zamiast ręcznie wskazywać tabele i kolumny, agenci sami przeszukują wszystkie tabele skopiowane
+z `Dump` (`table_catalog`, ok. 1000 tabel na telefon) i zapisują znalezione dane do własnych tabel.
+Każdy agent szuka jednego rodzaju danych – tych samych, które wyciągają ręcznie pisane adaptery:
+
+| agent | tabela | odpowiednik z adapterów |
+|---|---|---|
+| lokalizacje | `agent_lokalizacje` | `locations` |
+| osoby | `agent_osoby` | `contacts` |
+| konta | `agent_konta` | `accounts` |
+| wiadomosci | `agent_wiadomosci` | `messages` |
+| polaczenia | `agent_polaczenia` | `calls` |
+| przegladanie | `agent_przegladanie` | `browser_history`, `searches` |
+| aktywnosc | `agent_aktywnosc` | `app_usage`, `permission_access`, `installed_apps` |
+| urzadzenie | `agent_urzadzenie` | `device_state`, `bluetooth_devices` |
+| kalendarz | `agent_kalendarz` | `calendar_events` |
+| media | `agent_media` | `media` |
+
+Definicje dziedzin (pola, słowa kluczowe, cel) są w `src/agent_domains.py`, walidatory pól
+w `src/agent_fields.py`.
 
 ```bash
 python src/agents.py "/ścieżka/do/data.db"                     # wszyscy agenci
@@ -55,20 +72,30 @@ python src/agents.py "/ścieżka/do/data.db" --skip-tables       # ponownie tylk
 Przebieg jednego etapu (`--skip-tables` albo `--skip-texts`) zastępuje tylko wyniki tego etapu;
 wyniki drugiego zostają w tabeli.
 
-W pipeline to krok `[5/5]` (`--skip-agents`, `--agents lokalizacje,osoby`).
+W pipeline to krok `[5/5]` (`--skip-agents`, `--agents lokalizacje,osoby,...`; domyślnie wszyscy).
 
 Przebieg:
 
-1. **selekcja** – model przegląda katalog tabel (`table_catalog`) raz dla wszystkich agentów;
-   tabele tej samej aplikacji o identycznych kolumnach ocenia jednym werdyktem. Tabele z kolumnami
-   pasującymi do mocnych słów kluczowych dziedziny (np. `latitude`, `jid`) są sprawdzane zawsze,
+0. **profil treści** (bez modelu, kilka sekund) – kod przegląda wartości każdej tabeli, także
+   JSON i tekst zakodowany w URL-u wewnątrz pól, i wykrywa współrzędne, e-maile, numery
+   międzynarodowe, adresy URL, adresy MAC i zdania pisane przez człowieka (`src/content_profile.py`).
+   Dzięki temu np. współrzędne kina zapisane w ciasteczku Chrome trafiają do analizy, choć nazwa
+   tabeli (`cookies`) nic o lokalizacji nie mówi,
+1. **selekcja** – model przegląda katalog tabel raz dla wszystkich agentów: nazwę tabeli, kolumny
+   i wykrytą zawartość; tabele tej samej aplikacji o identycznych kolumnach ocenia jednym
+   werdyktem. Do analizy trafia też każda tabela z kolumnami pasującymi do mocnych słów
+   kluczowych dziedziny (np. `latitude`, `jid`) i każda, w której profil treści wykrył
+   współrzędne, e-maile, numery lub adresy MAC,
 2. **tabele** – tabele, w których wszystkie wartości w kolumnach dziedziny są puste lub zerowe,
    trafiają do logu bez pytania modelu. Pozostałe model ogląda na przykładowych rekordach (jedno
    zapytanie dla wszystkich dziedzin, których tabela dotyczy), decyduje „zapisz” albo „szum”
    i wskazuje kolumny. Mapowanie stosuje Python do wszystkich rekordów, więc model nie przepisuje
    danych i nie może ich zmyślić. Walidowane są pojedyncze wartości (współrzędne w zakresie, bez
    (0, 0), tokenów, placeholderów, treści wiadomości jako imion) i całe kolumny (kolumna, której
-   wartości w większości nie pasują do pola, jest odrzucana),
+   wartości w większości nie pasują do pola, jest odrzucana). Model dostaje w próbce przede
+   wszystkim rekordy z wykrytymi wartościami. Gdy model sam opisze dane jako konfigurację,
+   pamięć podręczną, telemetrię itp., tabela jest szumem mimo decyzji „zapisz”. Wiadomości
+   i połączenia od nadawców bez numeru (operator, alerty) albo bez rozmówcy są odrzucane,
 3. **teksty** – model wyszukuje wzmianki w wiadomościach, transkrypcjach, kalendarzu,
    wyszukiwaniach i historii przeglądarki. Wzmianka jest zapisywana tylko wtedy, gdy wartość
    występuje w tekście źródłowym; jako cytat zapisywane jest zdanie ze źródła. Wiarygodność wynika
@@ -87,14 +114,38 @@ Przebieg:
    Ta sama reguła (`src/geo.py`) działa w ekstrakcji: odrzucone trafienia chipu GPS trafiają do
    `locations` z wiarygodnością „szum dekodera”, której widoki nie pokazują.
 
+5. **łączenie znalezisk** (bez modelu, `src/agent_clusters.py`):
+   - `agent_miejsca` – pozycje do 150 m od siebie i wpisy o tej samej nazwie to jedno miejsce
+     (kolumna `cluster_id` w `agent_lokalizacje`),
+   - `agent_tozsamosci` – numer, e-mail, login i nazwa z tego samego rekordu to jedna osoba
+     (kolumna `identity_id` w `agent_osoby`, `agent_konta`, `agent_wiadomosci`, `agent_polaczenia`),
+   - duplikaty – ta sama wiadomość lub połączenie znalezione w kilku tabelach (np. SMS w bazie
+     SMS i w logu Samsunga) dostaje `duplicate_of`,
+6. **indeks** – `agent_indeks` (SQLite FTS5, bez polskich znaków) z każdym rekordem agentów
+   w postaci tekstu, z nazwą miejsca i osoby, oraz indeksy po czasie. Czat w GUI wyszukuje w nim
+   rekordy pasujące do pytania i dostaje podsumowania osób i miejsc, zamiast czytać wszystko,
+7. **pokrycie** – `agent_pokrycie` (`src/agent_coverage.py`): ile wartości z tabel adapterów
+   agenci znaleźli sami i ile znaleźli ponad nie.
+
+**Pamięć decyzji między telefonami** (`data/agent_memory.db`, `src/agent_memory.py`): decyzje modelu
+(selekcja, mapowanie kolumn, weryfikacja) są zapamiętywane dla struktury tabeli (aplikacja, tabela, kolumny).
+Kolejny telefon z tymi samymi aplikacjami nie pyta modelu o znane struktury – kod stosuje zapamiętane
+mapowanie i jak zawsze waliduje wartości tego telefonu. Tabela uznana wcześniej za szum, w której nowy
+telefon ma wykryte współrzędne, numery lub e-maile, jest oceniana od nowa. Decyzje z pamięci mają w
+`agent_decisions` pole `from_memory`. Wyłączenie: `--no-memory`. Zasilenie pamięci z już policzonych baz:
+`python src/agent_memory.py data.db [data.db ...]`.
+
+Etapy 5–7 można przeliczyć bez modelu: `python src/agent_clusters.py data.db`,
+`python src/agent_coverage.py data.db`.
+
 ### Naprawa istniejących baz (bez ponownej ekstrakcji)
 
 ```bash
-python src/fix_chrome_times.py "/ścieżka/do/data.db"   # daty Chrome z roku ~2395
-python src/fix_gps_hal.py "/ścieżka/do/data.db"        # fałszywe "fixy" chipu GPS
+python src/fix_databases.py data.db [data.db ...]
 ```
 
-Oba skrypty zmieniają bazę w miejscu (zrób kopię) i można je uruchamiać wielokrotnie.
+Poprawia daty Chrome, fałszywe pozycje chipu GPS, SMS-y zapisane wśród połączeń i nazwy kontaktów WhatsAppa (LID).
+Zmienia bazę w miejscu (zrób kopię); można uruchamiać wielokrotnie.
 
 Domyślnie cały flow liczy na GPU: Whisper i analiza zdjęć (CUDA), a tłumaczenie i agenci ładują
 cały model Ollamy do VRAM (`--num-gpu 99`, kontekst 4096). Na RTX 4060 8 GB to ok. 1,5× szybciej niż
@@ -113,7 +164,7 @@ i mapowaniem kolumn), więc wynik można zweryfikować. To dziennik pracy agenta
 obiekt opisują kolumny `copied_table` (kopia tabeli z bazy telefonu, `aplikacja__plik__tabela`),
 `db_file` i `original_table` (skąd tabela pochodzi) albo `text_batch` (partia przeczytanych tekstów).
 Nowego agenta dodaje się jako kolejny
-`Domain` w `src/agents.py`. Dane z binarnych plików (np. bufory Google Maps, EXIF) dalej
+`Domain` w `src/agent_domains.py`. Dane z binarnych plików (np. bufory Google Maps, EXIF) dalej
 dekodują funkcje z `file_artifacts.py`, a ich wynik jest w tabeli `locations`.
 
 ## Praca offline
@@ -151,24 +202,21 @@ z biblioteki standardowej Pythona i lokalnej Ollamy.
   osoby i lokalizacje znalezione przez agentów, nagrania, log przetwarzania.
 - **Powiązania** – wyliczone automatycznie (bez modelu): wspólne numery/identyfikatory między
   telefonami i wspólne miejsca (ta sama nazwa albo do 1 km).
-- **Rozmowa z Bielikiem** – pytania o sprawę. Model dostaje opis sprawy, telefony z oznaczeniem
-  związku, wyliczone powiązania, najczęstsze kontakty, miejsca i fragmenty danych pasujące do pytania
-  (przycisk „Pokaż fakty dla modelu” pokazuje dokładnie, co dostał). Historia rozmowy jest zapisywana.
+- **Rozmowa z Bielikiem** – na pytania o właściciela telefonu lub numeru, wiadomości i połączenia (osoba w dowolnej
+  odmianie, dzień, pora dnia) odpowiada kod z bazy, w czasie lokalnym telefonu. Streszczenia powstają z całej rozmowy czytanej partiami.
+  Groźby: Bielik ocenia każdą wiadomość, kod wypisuje wskazane dosłownie z autorem (oceny w `data/app/assessments.db`).
+  Miejsca: kod oddziela odczyty położenia od wyszukiwań, tras i podpowiedzi. Pozostałe obsługuje RAG (`src/gui/rag.py`): wyszukanie w indeksie
+  sprawy po znaczeniu i słowach, jedno zapytanie do Bielika, a kod usuwa zdania bez cytatu w oryginale. Schemat: `docs/jak_dziala_system.html`, szczegóły: `docs/przeplyw_danych.html`.
 
 **Embeddingi i klastrowanie** (wymaga `ollama pull bge-m3`; liczone na CPU, żeby nie wypychać Bielika z GPU,
 wektory w `data/app/embeddings.db`):
-- **Wyszukiwanie w rozmowie z Bielikiem** – Bielik pisze przykładowe wiadomości pasujące do pytania (HyDE),
-  embeddingi układają teksty od najbardziej podobnych. Do 600 tekstów w sprawie Bielik i tak czyta wszystkie
-  (same embeddingi stawiały groźby na miejscach 22–250 z 352, więc nie mogą zastąpić czytania); przy
-  większych sprawach czyta szeroką pulę (min. 150 lub 30% tekstów) plus teksty ze słowami z pytania.
+- **Wyszukiwanie w rozmowie z Bielikiem** – trafienia po słowach i po znaczeniu (embeddingi), ułożone według podobieństwa.
 - **Tematy rozmów** (zakładka telefonu) – KMeans na embeddingach wiadomości, nazwy i opisy tematów od Bielika.
   Liczone raz w tle, wynik w `data/app/topics.db`.
 - **Skupiska miejsc** (zakładka telefonu) – DBSCAN (haversine, 150 m): stałe miejsca z liczbą pozycji, dni
   i porą dnia wg czasu lokalnego telefonu. W „Powiązaniach”: wspólne skupiska dwóch telefonów (do 300 m)
   z dniami, w których oba tam były.
-- **Sieć kontaktów** (zakładka „Powiązania”) – graf telefony–kontakty ważony wiadomościami i połączeniami,
-  grupy metodą Louvain, wspólne kontakty wyróżnione.
-
-Bielik dostaje w kontekście wspólne skupiska, tematy rozmów i stałe miejsca każdego telefonu.
+- **Sieć kontaktów** (zakładka „Powiązania”) – telefony, kontakty z wymianą wiadomości lub połączeń i bezpośrednia
+  komunikacja telefonów (te same wiadomości wysłane w jednym i odebrane w drugim). Numery usługowe są pomijane.
 
 Magazyn spraw: `data/app/cases.db`. Usunięcie sprawy lub telefonu w GUI nie usuwa danych z dysku.

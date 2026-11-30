@@ -6,15 +6,10 @@ WHISPER_MODEL = "small"
 YOLO_WAGI = "yolo26n.pt"
 YOLO_PROG = 0.4
 CAPTION_MODEL = "Salesforce/blip-image-captioning-base"
-NLLB_MODEL = "facebook/nllb-200-distilled-600M"
 BIELIK_MODEL = "SpeakLeash/bielik-11b-v3.0-instruct:Q4_K_M"
-PROMPT = "prompts/court_expert.md"
-NUM_CTX = 8192
 OLLAMA_NUM_CTX = 4096
 OLLAMA_NUM_GPU = 99
 OLLAMA_WORKERS = 1
-JEZYK_ZRODLOWY = "eng_Latn"
-JEZYK_DOCELOWY = "pol_Latn"
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXTRACTION_DIR = os.path.join(PROJECT_DIR, "data", "EXTRACTION_FFS(A22)", "Dump")
 RESULTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "results")
@@ -224,6 +219,8 @@ ADAPTERS = [
         SELECT utc(date), 'Phone', CASE type WHEN 1 THEN 'incoming' WHEN 2 THEN 'outgoing'
                WHEN 3 THEN 'missed' WHEN 5 THEN 'rejected' WHEN 6 THEN 'blocked' ELSE 'other' END,
                number, duration, '{c}:' || {c_id} FROM {c}"""),
+    Adapter("Calls – Samsung SMS/MMS log", None, ["calllog.db"], {"c": "calls"}, """
+        DELETE FROM calls WHERE artifact IN (SELECT '{c}:' || {c_id} FROM {c} WHERE logtype IN (200, 300))"""),
     Adapter("Contacts", "contacts", ["contacts2.db"],
             {"d": "data", "mt": "mimetypes", "rc": OptionalTable("raw_contacts", "_id, display_name")}, """
         SELECT rc.display_name, d.data1, CASE mt.mimetype WHEN 'vnd.android.cursor.item/phone_v2' THEN 'phone'
