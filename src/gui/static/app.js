@@ -7,6 +7,7 @@ const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character
 const ICON_PATHS = {
   send: '<path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/>', calendar: '<rect x="2.5" y="3.5" width="11" height="10" rx="2"/><path d="M2.5 7h11M5.5 2v3M10.5 2v3"/>',
   trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>', copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-3h-8v8h3"/>',
+  folder: '<path d="M2 4.8c0-.8.6-1.3 1.3-1.3h2.9l1.5 1.7h5c.7 0 1.3.6 1.3 1.3v5c0 .7-.6 1.3-1.3 1.3H3.3c-.7 0-1.3-.6-1.3-1.3V4.8Z"/>',
   edit: '<path d="M3 13l.6-2.8 7.2-7.2 2.2 2.2-7.2 7.2L3 13Z"/>', more: '<circle cx="3.5" cy="8" r=".8"/><circle cx="8" cy="8" r=".8"/><circle cx="12.5" cy="8" r=".8"/>',
 };
 const icon = (name) => `<svg class="icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name]}</svg>`;
@@ -81,18 +82,38 @@ window.addEventListener("beforeunload", (event) => { if (uploading) { event.prev
 
 const fileUrl = (phoneId, path) => `/api/phones/${phoneId}/file?path=${encodeURIComponent(path)}`;
 
+const phonesLabel = (number) => `${number} ${number === 1 ? "telefon" : number % 10 >= 2 && number % 10 <= 4 && !(number % 100 >= 12 && number % 100 <= 14) ? "telefony" : "telefonów"}`;
+const caseDate = (value) => {
+  const date = new Date(`${(value || "").slice(0, 10)}T12:00:00`);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString("pl-PL", { day: "numeric", month: "short", year: "numeric" });
+};
+const SEARCH_FROM = 6;
+
 async function loadCases() {
   state.cases = await api("/api/cases");
-  const list = findElement("#case-list");
-  list.innerHTML = state.cases.length ? "" : '<p class="hint small">Brak spraw.</p>';
-  for (const caseItem of state.cases) {
-    const link = document.createElement("a");
-    link.className = caseItem.id === state.caseId ? "active" : "";
-    link.innerHTML = `${escapeHtml(caseItem.name)}<small>${caseItem.phones} tel. · ${escapeHtml(caseItem.created_at?.slice(0, 10))}</small>`;
-    link.onclick = () => openCase(caseItem.id);
-    list.appendChild(link);
+  findElement("#case-count").textContent = state.cases.length || "";
+  findElement("#case-search").hidden = state.cases.length < SEARCH_FROM;
+  drawCases();
+}
+
+function drawCases() {
+  const list = findElement("#case-list"), search = findElement("#case-search");
+  const words = search.hidden ? [] : search.value.toLowerCase().split(/\s+/).filter(Boolean);
+  const visible = state.cases.filter((caseItem) => words.every((word) => caseItem.name.toLowerCase().includes(word)));
+  list.innerHTML = visible.length ? "" : `<p class="hint small px-2">${state.cases.length ? "Brak pasujących spraw." : "Nie ma jeszcze żadnej sprawy."}</p>`;
+  for (const caseItem of visible) {
+    const button = document.createElement("button"), active = caseItem.id === state.caseId;
+    button.type = "button";
+    button.className = `case-item ${active ? "active" : ""}`;
+    if (active) button.setAttribute("aria-current", "true");
+    button.title = caseItem.name;
+    button.innerHTML = `<span class="case-mark">${icon("folder")}</span><span class="case-text"><b>${escapeHtml(caseItem.name)}</b><small>${phonesLabel(caseItem.phones)} · ${escapeHtml(caseDate(caseItem.created_at))}</small></span>`;
+    button.onclick = () => openCase(caseItem.id);
+    list.appendChild(button);
   }
 }
+
+findElement("#case-search").oninput = drawCases;
 
 async function openCase(caseId, tab = "phones") {
   state.caseId = caseId;
@@ -1411,7 +1432,7 @@ const BUTTON_VARIANTS = [["danger-solid", "btn-danger"], ["primary", "btn-primar
 function decorate(root) {
   root.querySelectorAll("button:not([data-styled])").forEach((button) => {
     button.dataset.styled = "1";
-    if (button.closest(".tabs, .subtabs, .segments") || button.matches(".quiet, .send, .source-chip, .copy-answer, .example")) return;
+    if (button.closest(".tabs, .subtabs, .segments, #case-list") || button.matches(".new-case, .quiet, .send, .source-chip, .copy-answer, .example")) return;
     if (button.closest(".menu-list")) {
       button.classList.add("dropdown-item");
       if (button.classList.contains("danger")) button.classList.add("text-danger");

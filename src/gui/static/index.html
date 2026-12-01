@@ -12,10 +12,12 @@
 </head>
 <body>
   <aside id="sidebar">
-    <div class="brand">Analiza telefonów</div>
-    <button id="new-case" class="primary wide">+ Nowa sprawa</button>
+    <div class="brand"><span class="brand-mark"><svg class="icon" viewBox="0 0 16 16" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="1.5" width="7.5" height="13" rx="1.8"/><path d="M5.8 12.2h1.9"/><circle cx="10.2" cy="7.2" r="2.7" fill="#2f6fde"/><path d="m12.2 9.2 2 2"/></svg></span><span><b>Analiza telefonów</b><small>Materiał dowodowy</small></span></div>
+    <button id="new-case" class="new-case"><svg class="icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg><span>Nowa sprawa</span></button>
+    <div class="side-label"><span>Sprawy</span><span id="case-count"></span></div>
+    <input type="search" id="case-search" placeholder="Szukaj sprawy…" aria-label="Szukaj sprawy" hidden>
     <nav id="case-list"></nav>
-    <p class="hint small">Dane zostają na tym komputerze. Model: Bielik w lokalnej Ollamie.</p>
+    <div class="side-foot" title="Dane zostają na tym komputerze. Model: Bielik w lokalnej Ollamie."><span class="foot-mark"><svg class="icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.6"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></span><span><b>Dane tylko lokalnie</b><small>Model: Bielik (Ollama)</small></span></div>
   </aside>
 
   <main id="main">
