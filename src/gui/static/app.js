@@ -4,6 +4,12 @@ const state = { cases: [], caseId: null, case: null, tab: "phones", phoneSub: {}
   tables: {}, convOpts: {} };
 const findElement = (selector, root = document) => root.querySelector(selector);
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]));
+const ICON_PATHS = {
+  send: '<path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/>', calendar: '<rect x="2.5" y="3.5" width="11" height="10" rx="2"/><path d="M2.5 7h11M5.5 2v3M10.5 2v3"/>',
+  trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>', copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-3h-8v8h3"/>',
+  edit: '<path d="M3 13l.6-2.8 7.2-7.2 2.2 2.2-7.2 7.2L3 13Z"/>', more: '<circle cx="3.5" cy="8" r=".8"/><circle cx="8" cy="8" r=".8"/><circle cx="12.5" cy="8" r=".8"/>',
+};
+const icon = (name) => `<svg class="icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name]}</svg>`;
 const formatTime = (time) => (time ? escapeHtml(time.slice(0, 16)) : '<span class="hint">bez czasu</span>');
 const statusClass = (status) => ({ "gotowe": "ok", "przetwarzanie": "busy", "w kolejce": "busy", "oczekuje": "busy", "błąd": "bad", "przerwane": "bad", "dodany": "new" }[status] || "");
 const STATUS_LABELS = { "dodany": "czeka na uruchomienie", "w kolejce": "w kolejce", "przetwarzanie": "przetwarzanie", "gotowe": "gotowe",
@@ -350,11 +356,11 @@ function phoneCard(phone) {
       <div class="field"><span class="label">Związek ze sprawą</span><span><span class="badge">${escapeHtml(phone.relation_label)}</span></span></div>
       <div class="field"><span class="label">Notatka śledczego</span>
         <p class="note-view ${phone.note ? "" : "empty-note"}">${escapeHtml(phone.note || "brak notatki")}</p></div>
-      <div class="line">
+      <div class="line card-actions">
         ${mainAction}
-        <button class="edit small-btn">✎ Edytuj</button>
+        <button class="edit quiet">${icon("edit")}<span>Edytuj</span></button>
         <div class="menu">
-          <button class="more ghost small-btn" aria-haspopup="true">Więcej ▾</button>
+          <button class="more quiet" aria-haspopup="true" aria-label="Więcej">${icon("more")}</button>
           <div class="menu-list" hidden>
             ${phone.status === "gotowe" && startable ? '<button class="restart">Przetwórz ponownie od zera…</button>' : ""}
             ${working || phone.status === "dodany" ? "" : '<button class="log">Pokaż log przetwarzania</button>'}
@@ -372,7 +378,7 @@ function phoneCard(phone) {
         <textarea name="note" rows="3" placeholder="Np. dlaczego podejrzewamy powiązanie">${escapeHtml(phone.note)}</textarea></label>
       <div class="line"><button class="primary small-btn" type="submit">Zapisz</button><button type="button" class="ghost small-btn cancel">Anuluj</button></div>
     </form>
-    <div class="hint small path" title="${escapeHtml(path)}">${escapeHtml(path)}</div>`;
+    <div class="hint small path" title="${escapeHtml(path)}">${escapeHtml(path.split("/").slice(-2).join("/"))}</div>`;
   const view = findElement(".view", card), form = findElement(".card-edit", card);
   const setEditing = (enabled) => {
     view.hidden = enabled; form.hidden = !enabled;
@@ -387,7 +393,7 @@ function phoneCard(phone) {
   if (start) start.onclick = async () => {
     const confirmed = await modal({ title: `Przeprowadzić ekstrakcję – ${phone.name}?`, confirm: "▶ Uruchom",
       html: `<p>Ruszy pełne przetwarzanie: ekstrakcja danych, analiza zdjęć i OCR, transkrypcja nagrań i tłumaczenie.</p>
-             <p class="hint small">Może to potrwać kilka godzin i zajmie kartę graficzną. Postęp zobaczysz na karcie telefonu; możesz w tym czasie zamknąć przeglądarkę, ale nie serwer GUI.</p>` });
+             <p class="hint small">Zwykle trwa kilkanaście do kilkudziesięciu minut i zajmie kartę graficzną. Postęp zobaczysz na karcie telefonu; możesz w tym czasie zamknąć przeglądarkę, ale nie serwer GUI.</p>` });
     if (!confirmed) return;
     try {
       await api(`/api/phones/${phone.id}/start`, { method: "POST" });
@@ -588,13 +594,14 @@ async function viewConversations(body, phone) {
   const options = state.convOpts[phone.id] ||= { query: "", sort: "newest", source: "" };
   const sources = [...new Set(convs.map((conversation) => conversation.source).filter(Boolean))].sort();
   body.innerHTML = `<div class="split"><div class="list">
-      <div class="toolbar list-toolbar">
-        <input class="filter" placeholder="Szukaj rozmowy…" value="${escapeHtml(options.query)}">
-        <select class="sort">${Object.entries(CONV_SORTS).map(([key, [label]]) => `<option value="${key}" ${key === options.sort ? "selected" : ""}>${label}</option>`).join("")}</select>
-        <select class="source"><option value="">wszystkie aplikacje</option>${sources.map((source) => `<option ${source === options.source ? "selected" : ""}>${escapeHtml(source)}</option>`).join("")}</select>
-        <span class="count hint small"></span>
+      <div class="list-toolbar">
+        <div class="search-row"><input type="search" class="filter" placeholder="Szukaj rozmowy…" value="${escapeHtml(options.query)}"><span class="count"></span></div>
+        <div class="select-row">
+          <select class="sort" aria-label="Sortowanie">${Object.entries(CONV_SORTS).map(([key, [label]]) => `<option value="${key}" ${key === options.sort ? "selected" : ""}>${label}</option>`).join("")}</select>
+          <select class="source" aria-label="Aplikacja"><option value="">Aplikacje</option>${sources.map((source) => `<option ${source === options.source ? "selected" : ""}>${escapeHtml(source)}</option>`).join("")}</select>
+        </div>
       </div><div class="items"></div></div>
-    <div class="thread"><p class="hint">Wybierz rozmowę z listy.</p></div></div>`;
+    <div class="thread"><p class="hint thread-empty">Wybierz rozmowę z listy.</p></div></div>`;
   const items = findElement(".items", body), thread = findElement(".thread", body), count = findElement(".count", body);
   const draw = () => {
     items.innerHTML = "";
@@ -633,15 +640,14 @@ async function openThread(thread, phone, conv) {
   thread.innerHTML = '<p class="hint">Wczytywanie…</p>';
   const msgs = await api(`/api/phones/${phone.id}/messages?source=${encodeURIComponent(conv.source)}&contact=${encodeURIComponent(conv.contact)}`);
   thread.innerHTML = `<div class="thread-head">
-      <span class="hint small">${escapeHtml(conv.source)} · ${escapeHtml(conv.name || "")} ${escapeHtml(conv.contact)}</span>
-      <span class="line"><input class="thread-search" placeholder="Szukaj w rozmowie…">
-        <select class="thread-dir"><option value="">wszystkie</option><option value="sent">wysłane</option><option value="received">odebrane</option></select>
-        <span class="count hint small"></span></span>
+      <div class="thread-title"><b>${escapeHtml(conv.name || conv.contact || "(bez kontaktu)")}</b><small>${escapeHtml(conv.source)}${conv.name ? ` · ${escapeHtml(conv.contact)}` : ""} · <span class="count"></span></small></div>
+      <div class="segments" role="group" aria-label="Kierunek">${[["", "Wszystkie"], ["sent", "Wysłane"], ["received", "Odebrane"]].map(([value, label]) => `<button type="button" data-dir="${value}" class="${value ? "" : "active"}" aria-pressed="${!value}">${label}</button>`).join("")}</div>
+      <input type="search" class="thread-search" placeholder="Szukaj w rozmowie…">
     </div><div class="bubbles"></div>`;
+  let dir = "";
   const box = findElement(".bubbles", thread), count = findElement(".count", thread);
   const draw = () => {
     const words = findElement(".thread-search", thread).value.toLowerCase().split(/\s+/).filter(Boolean);
-    const dir = findElement(".thread-dir", thread).value;
     box.innerHTML = "";
     let shown = 0;
     for (const message of msgs) {
@@ -654,13 +660,19 @@ async function openThread(thread, phone, conv) {
       element.innerHTML = highlight(bubbleHtml(phone, message), words);
       box.appendChild(element);
     }
-    count.textContent = `${shown} z ${msgs.length}`;
+    count.textContent = shown === msgs.length ? `${msgs.length} wiad.` : `${shown} z ${msgs.length} wiad.`;
     if (!shown) box.innerHTML = '<p class="hint">Brak wiadomości dla tego filtru.</p>';
   };
   findElement(".thread-search", thread).oninput = draw;
-  findElement(".thread-dir", thread).onchange = draw;
+  thread.querySelectorAll(".segments button").forEach((button) => {
+    button.onclick = () => {
+      dir = button.dataset.dir;
+      thread.querySelectorAll(".segments button").forEach((other) => { other.classList.toggle("active", other === button); other.setAttribute("aria-pressed", String(other === button)); });
+      draw();
+    };
+  });
   draw();
-  thread.scrollTop = thread.scrollHeight;
+  box.scrollTop = box.scrollHeight;
 }
 
 function bubbleHtml(phone, message) {
@@ -701,7 +713,7 @@ function dataTable(body, key, { columns, rows, empty = "Brak danych.", filters =
       <select data-filter="${index}"><option value="">wszystkie</option>${values.map((value) => `<option ${tableState.filterValues[index] === String(value) ? "selected" : ""}>${escapeHtml(value)}</option>`).join("")}</select></label>`;
   }).join("");
   body.innerHTML = `<div class="toolbar"><input class="search" placeholder="Szukaj w tabeli…" value="${escapeHtml(tableState.query)}">${selects}
-      <button class="ghost small-btn reset">Wyczyść filtry</button><span class="count hint small"></span></div>
+      <span class="toolbar-end"><button type="button" class="quiet reset" hidden>Wyczyść filtry</button><span class="count hint small"></span></span></div>
     <div class="table-wrap"><table><thead><tr>${columns.map((column, index) =>
       `<th data-index="${index}" class="${column.sort ? "sortable" : ""}" title="${column.sort ? "Kliknij, aby sortować" : ""}">${escapeHtml(column.label)}<span class="arrow"></span></th>`).join("")}</tr></thead>
     <tbody></tbody></table></div>`;
@@ -709,6 +721,7 @@ function dataTable(body, key, { columns, rows, empty = "Brak danych.", filters =
   const searchText = rows.map((row) => columns.map((column) => String((column.text || column.sort || (() => ""))(row) ?? "")).join(" ").toLowerCase());
   const draw = () => {
     const words = tableState.query.toLowerCase().split(/\s+/).filter(Boolean);
+    findElement(".reset", body).hidden = !tableState.query && !Object.values(tableState.filterValues).some(Boolean);
     const visible = rows.map((_, index) => index).filter((index) => words.every((word) => searchText[index].includes(word))
       && filters.every((filter, filterIndex) => !tableState.filterValues[filterIndex] || String(filter.value(rows[index]) ?? "") === tableState.filterValues[filterIndex]));
     if (tableState.sort !== null && columns[tableState.sort]?.sort) {
@@ -1171,7 +1184,7 @@ function answerHtml(text) {
   });
   flush();
   return `<div class="answer-head"><span class="answer-name">Bielik</span>${method ? `<span class="method ${method.key}" title="${method.title}">${method.label}</span>` : ""}
-      <button type="button" class="copy-answer" title="Kopiuj odpowiedź">Kopiuj</button></div>
+      <button type="button" class="copy-answer" title="Kopiuj odpowiedź" aria-label="Kopiuj odpowiedź">${icon("copy")}</button></div>
     <div class="answer-body">${blocks.join("")}</div>
     ${sources.length ? `<details class="sources"><summary>Źródła z bazy (${sources.length})</summary><ul>${sources.join("")}</ul></details>` : ""}
     ${found.length ? `<details class="sources found"><summary>Wszystkie znalezione wpisy (${found.length})</summary>${listHtml(found)}</details>` : ""}
@@ -1277,6 +1290,8 @@ async function setupPeriodBar(root, caseId) {
     info.textContent = manual
       ? `Wszystkie sprawdzenia tylko z okresu ${period.from || "początek"} – ${period.to || "koniec"}.`
       : period.auto ? "Cały zakres; data w pytaniu (np. „24 października”) zawęzi okres automatycznie." : "Cały zakres danych.";
+    const label = findElement("#period-label", root);
+    if (label) label.textContent = manual ? `${period.from || "początek"} – ${period.to || "koniec"}` : "Okres analizy";
     fromInput.max = toInput.value || fromInput.max; toInput.min = fromInput.value || toInput.min;
   };
   const save = () => { period.from = fromInput.value; period.to = toInput.value; period.auto = auto.checked; describe(); };
@@ -1302,22 +1317,22 @@ async function renderChat(root, error = null) {
     <div class="chat">
       <div class="chat-log" id="chat-log"></div>
       <div>
-        <div class="chat-tools">
-          <span class="small legend">Odpowiada Bielik na podstawie wpisów z bazy. Numer przy zdaniu prowadzi do źródła.</span>
-          <span class="line"><button type="button" id="toggle-period" class="ghost small-btn">Okres analizy</button>
-            <button id="clear-chat" class="ghost danger small-btn" ${busyNow ? "disabled" : ""}>Wyczyść rozmowę</button></span>
-        </div>
         <div class="period-bar" id="period-bar" ${state.periods[caseId]?.from || state.periods[caseId]?.to ? "" : "hidden"}>
           <label class="small">od <input type="date" id="period-from"></label>
           <label class="small">do <input type="date" id="period-to"></label>
-          <button type="button" class="ghost small-btn" id="period-all">Cały zakres</button>
           <button type="button" class="ghost small-btn" id="period-day" title="Ustaw „do” równe „od”">Jeden dzień</button>
+          <button type="button" class="ghost small-btn" id="period-all">Cały zakres</button>
           <label class="small check"><input type="checkbox" id="period-auto"> rozpoznawaj datę z pytania</label>
           <span class="hint small" id="period-info"></span>
         </div>
-        <form class="chat-form" id="chat-form">
-          <textarea id="chat-input" rows="1" placeholder="Zadaj pytanie o sprawę… (Enter wysyła, Shift+Enter – nowa linia)"></textarea>
-          <button class="primary" id="chat-send" ${busyNow ? "disabled" : ""}>${busyNow ? "Bielik odpowiada…" : "Wyślij"}</button>
+        <form class="composer" id="chat-form">
+          <textarea id="chat-input" rows="1" placeholder="Zadaj pytanie o sprawę…" aria-label="Pytanie o sprawę"></textarea>
+          <div class="composer-bar">
+            <button type="button" id="toggle-period" class="quiet" aria-expanded="false">${icon("calendar")}<span id="period-label">Okres analizy</span></button>
+            <button type="button" id="clear-chat" class="quiet danger" ${busyNow ? "disabled" : ""}>${icon("trash")}<span>Wyczyść rozmowę</span></button>
+            <span class="hint small composer-hint">Enter wysyła · Shift+Enter nowa linia</span>
+            <button class="send" id="chat-send" title="Wyślij" aria-label="Wyślij" ${busyNow ? "disabled" : ""}>${icon("send")}</button>
+          </div>
         </form>
       </div>
     </div>`;
@@ -1347,7 +1362,10 @@ async function renderChat(root, error = null) {
   const input = findElement("#chat-input", root);
   const grow = () => { input.style.height = "auto"; input.style.height = `${Math.min(input.scrollHeight + 2, 160)}px`; };
   input.oninput = grow;
-  findElement("#toggle-period", root).onclick = () => { const bar = findElement("#period-bar", root); bar.hidden = !bar.hidden; };
+  const toggle = findElement("#toggle-period", root), periodBar = findElement("#period-bar", root);
+  const markToggle = () => { toggle.setAttribute("aria-expanded", String(!periodBar.hidden)); toggle.classList.toggle("on", !periodBar.hidden); };
+  toggle.onclick = () => { periodBar.hidden = !periodBar.hidden; markToggle(); };
+  markToggle();
   input.onkeydown = (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); findElement("#chat-form", root).requestSubmit(); } };
   findElement("#chat-form", root).onsubmit = async (event) => {
     event.preventDefault();
@@ -1357,7 +1375,7 @@ async function renderChat(root, error = null) {
     grow();
     findElement(".chat-empty", log)?.remove();
     const send = findElement("#chat-send", root);
-    send.disabled = true; send.textContent = "Bielik odpowiada…";
+    send.disabled = true;
     findElement("#clear-chat", root).disabled = true;
     const questionElement = addMsg("user", text);
     const live = addMsg("assistant thinking", "Szukam w danych…");
@@ -1393,7 +1411,7 @@ const BUTTON_VARIANTS = [["danger-solid", "btn-danger"], ["primary", "btn-primar
 function decorate(root) {
   root.querySelectorAll("button:not([data-styled])").forEach((button) => {
     button.dataset.styled = "1";
-    if (button.closest(".tabs")) return;
+    if (button.closest(".tabs, .subtabs, .segments") || button.matches(".quiet, .send, .source-chip, .copy-answer, .example")) return;
     if (button.closest(".menu-list")) {
       button.classList.add("dropdown-item");
       if (button.classList.contains("danger")) button.classList.add("text-danger");
@@ -1401,8 +1419,8 @@ function decorate(root) {
     }
     button.classList.add("btn");
     const variant = BUTTON_VARIANTS.find(([name]) => button.classList.contains(name));
-    button.classList.add(variant ? variant[1] : button.closest(".subtabs") ? "btn-outline-primary" : "btn-outline-secondary");
-    if (button.classList.contains("small-btn") || button.closest(".subtabs, .toolbar")) button.classList.add("btn-sm");
+    button.classList.add(variant ? variant[1] : "btn-outline-secondary");
+    if (button.classList.contains("small-btn") || button.closest(".toolbar")) button.classList.add("btn-sm");
     if (button.classList.contains("wide")) button.classList.add("w-100");
   });
   root.querySelectorAll("input:not([data-styled]), select:not([data-styled]), textarea:not([data-styled])").forEach((field) => {
@@ -1416,7 +1434,7 @@ function decorate(root) {
       return;
     } else {
       field.classList.add(field.tagName === "SELECT" ? "form-select" : "form-control");
-      if (field.closest(".toolbar, .list-toolbar, .period-bar, .thread-head")) field.classList.add(field.tagName === "SELECT" ? "form-select-sm" : "form-control-sm");
+      if (field.closest(".toolbar, .list-toolbar, .period-bar, .thread-head, .composer")) field.classList.add(field.tagName === "SELECT" ? "form-select-sm" : "form-control-sm");
     }
   });
 }
