@@ -3,12 +3,19 @@ import re
 from gui import analysis, clusters, owners, records
 
 ENDINGS = {"", "a", "e", "i", "y", "o", "u", "owi", "em", "iem", "ie", "ii", "ia", "ego", "emu", "im"}
+KIN = tuple(re.compile(rf"(?:{pattern})$") for pattern in (
+    r"mam[aeyo]|mamie|mamus\w*|matk\w*|matc\w*|mother|mum|mom", r"tat[aeyo]|tacie|tatus\w*|ojciec|ojc\w*|dad", r"siostr\w*", r"brat(?:a|u|em|owi|ci\w*)?|bracie",
+    r"babci\w*|babuni\w*", r"dziadek|dziadk\w*|dziadzi\w*", r"maz|mez(?:a|owi|em)|mezu", r"zon(?:a|y|ie|e|o)", r"cioc\w*|ciotk\w*|ciotc\w*", r"wuj(?:ek|k\w*|a|owi|em)?",
+    r"cork\w*|corc\w*|coreczk\w*", r"syn(?:a|owi|em|ek|k\w*)?"))
+RELATION = re.compile(r"(?:szef|koleg|kolez|chlopak|dziewczyn|partner|sasiad|lekarz|przyjaci|kochan(?:ek|k)|narzecz|kuzyn|wspollokator|klient|prezes|kierowni)\w*$")
 NAME_WORD = re.compile(r"[^\W\d_]+")
 
 
 def same_name(word, name):
     word, name = analysis.strip_pl(word), analysis.strip_pl(name)
     if word == name:
+        return True
+    if any(pattern.match(word) and pattern.match(name) for pattern in KIN):
         return True
     stem = name[:-1] if name[-1:] in "aeoy" else name
     return len(stem) >= 4 and word.startswith(stem) and word[len(stem):] in ENDINGS

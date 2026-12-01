@@ -561,7 +561,7 @@ function renderPhone(root, phone, soft) {
   const body = findElement("#phone-body", root);
   if (ready) {
     api(`/api/phones/${phone.id}/overview`).then((overview) => {
-      findElement("#overview", root).textContent = `${overview.messages} wiadomości · ${overview.calls} połączeń · ${overview.agent_osoby} osób · ${overview.agent_lokalizacje} miejsc · ${overview.transcriptions} nagrań`;
+      findElement("#overview", root).textContent = `${overview.messages} wiadomości · ${overview.calls} połączeń · ${overview.persons} osób · ${overview.locations} miejsc · ${overview.transcriptions} nagrań · ${overview.images} obrazów`;
     }).catch(() => {});
   }
   ({ conversations: viewConversations, topics: viewTopics, calls: viewCalls, persons: viewPersons,
@@ -577,7 +577,7 @@ async function viewLog(body, phone) {
 }
 
 const CONV_SORTS = {
-  newest: ["Najnowsze", (first, second) => cmpNullLast(second.last, first.last)],
+  newest: ["Najnowsze", (first, second) => String(second.last || "").localeCompare(String(first.last || ""))],
   oldest: ["Najstarsze", (first, second) => cmpNullLast(first.first, second.first)],
   count: ["Najwięcej wiadomości", (first, second) => second.count - first.count],
   name: ["Nazwa A–Z", (first, second) => cmpNullLast(first.name || first.contact, second.name || second.contact)],
@@ -676,8 +676,8 @@ function bubbleHtml(phone, message) {
     html += `<div class="hint small">📎 ${escapeHtml(message.attachment.split("/").pop())} (brak pliku w ekstrakcji)</div>`;
   }
   if (message.transcription) html += `<div class="tr">🎙 ${escapeHtml(message.transcription)}${message.transcription_translated && message.transcription_translated !== message.transcription ? `<br>PL: ${escapeHtml(message.transcription_translated)}` : ""}</div>`;
-  const status = [message.notes, message.read_utc ? `odczytano ${message.read_utc.slice(0, 16)}` : null].filter(Boolean).join(" · ");
-  html += `<div class="meta">${formatTime(message.time_utc)} UTC${status ? " · " + escapeHtml(status) : ""}</div>`;
+  const status = [message.method.includes("adapter") ? null : "znalezione tylko przez agenta", message.notes, message.read_utc ? `odczytano ${message.read_utc.slice(0, 16)}` : null].filter(Boolean).join(" · ");
+  html += `<div class="meta">${formatTime(message.time)}${status ? " · " + escapeHtml(status) : ""}</div>`;
   return html;
 }
 
@@ -750,7 +750,7 @@ async function viewCalls(body, phone) {
   dataTable(body, `calls-${phone.id}`, {
     rows: calls, empty: "Brak połączeń.", defaultSort: [0, -1],
     columns: [
-      { label: "Czas (UTC)", sort: (call) => call.time_utc, html: (call) => formatTime(call.time_utc) },
+      { label: "Czas lokalny", sort: (call) => call.time, html: (call) => formatTime(call.time) },
       { label: "Kierunek", sort: (call) => dirLabel(call.direction), html: (call) => escapeHtml(dirLabel(call.direction)) },
       { label: "Numer", sort: (call) => call.number, html: (call) => `<span class="num">${escapeHtml(call.number)}</span>` },
       { label: "Kontakt", sort: (call) => call.contact_name, html: (call) => escapeHtml(call.contact_name) },
@@ -764,39 +764,39 @@ async function viewPersons(body, phone) {
   const persons = await api(`/api/phones/${phone.id}/persons`);
   const kind = (person) => [person.phone && "telefon", person.email && "e-mail", person.handle && "login/JID", person.name && !person.phone && !person.email && !person.handle && "tylko imię"].filter(Boolean).join(", ");
   dataTable(body, `persons-${phone.id}`, {
-    rows: persons, empty: "Brak osób – agent osób mógł nie zostać uruchomiony.", defaultSort: [5, -1],
+    rows: persons, empty: "Brak osób.", defaultSort: [6, -1],
     columns: [
       { label: "Imię / nazwa", sort: (person) => person.name, html: (person) => escapeHtml(person.name) },
       { label: "Telefon", sort: (person) => person.phone, html: (person) => `<span class="num">${escapeHtml(person.phone)}</span>` },
       { label: "E-mail", sort: (person) => person.email, html: (person) => escapeHtml(person.email) },
       { label: "Login / JID", sort: (person) => person.handle, html: (person) => escapeHtml(person.handle) },
       { label: "Wiarygodność", sort: (person) => RELIABILITY_RANK[person.reliability], text: (person) => person.reliability, html: (person) => badge(person.reliability) },
+      { label: "Metoda", sort: (person) => person.methods, html: (person) => `<span class="small">${escapeHtml(person.methods)}</span>` },
       { label: "Źródła", sort: (person) => person.sources.length, text: (person) => person.sources.join(" "),
         html: (person) => `<span class="small" title="${escapeHtml(person.sources.join("\n"))}">${person.sources.length} · ${escapeHtml(person.sources[0] || "")}</span>` },
     ],
     filters: [{ label: "Wiarygodność", value: (person) => person.reliability, order: (value) => RELIABILITY_RANK[value] },
-      { label: "Rodzaj danych", value: kind }, { label: "Źródło", value: (person) => person.sources[0] }],
+      { label: "Metoda", value: (person) => person.methods }, { label: "Rodzaj danych", value: kind }, { label: "Źródło", value: (person) => person.sources[0] }],
   });
 }
 
 async function viewLocations(body, phone) {
   const locs = await api(`/api/phones/${phone.id}/locations`);
-  const found = { tabela: "tabela aplikacji", tekst: "wzmianka w tekście", artefakt: "plik binarny (dekoder)", locations: "locations" };
   dataTable(body, `locations-${phone.id}`, {
     rows: locs, empty: "Brak lokalizacji.",
     columns: [
-      { label: "Czas (UTC)", sort: (location) => location.time_utc, html: (location) => formatTime(location.time_utc) },
+      { label: "Czas lokalny", sort: (location) => location.time, html: (location) => formatTime(location.time) },
       { label: "Miejsce", sort: (location) => location.place || location.address, html: (location) => escapeHtml(location.place || location.address || "") },
       { label: "Współrzędne", sort: (location) => location.latitude, text: (location) => (location.latitude != null ? `${location.latitude} ${location.longitude}` : ""),
         html: (location) => (location.latitude != null ? `<span class="num">${location.latitude.toFixed(5)}, ${location.longitude.toFixed(5)}</span>` : "") },
       { label: "Wiarygodność", sort: (location) => RELIABILITY_RANK[location.reliability], text: (location) => location.reliability, html: (location) => badge(location.reliability) },
-      { label: "Skąd", sort: (location) => found[location.found_by] || location.found_by, text: (location) => `${found[location.found_by] || location.found_by} ${location.source}`,
-        html: (location) => `<span class="small">${escapeHtml(found[location.found_by] || location.found_by)} · ${escapeHtml(location.source || "")}</span>` },
-      { label: "Cytat / uzasadnienie", text: (location) => location.quote || location.reason || location.category,
-        html: (location) => `<span class="small">${escapeHtml(location.quote || location.reason || location.category || "")}</span>` },
+      { label: "Skąd", sort: (location) => location.found_by, text: (location) => `${location.found_by} ${location.source}`,
+        html: (location) => `<span class="small">${escapeHtml(location.found_by)} · ${escapeHtml(location.source || "")}</span>` },
+      { label: "Cytat / uzasadnienie", text: (location) => location.quote || location.reason,
+        html: (location) => `<span class="small">${escapeHtml(location.quote || location.reason || "")}</span>` },
     ],
     filters: [{ label: "Wiarygodność", value: (location) => location.reliability, order: (value) => RELIABILITY_RANK[value] },
-      { label: "Skąd", value: (location) => found[location.found_by] || location.found_by },
+      { label: "Skąd", value: (location) => location.found_by },
       { label: "Ze współrzędnymi", value: (location) => (location.latitude != null ? "tak" : "nie") }],
   });
 }
@@ -806,7 +806,7 @@ async function viewRecordings(body, phone) {
   dataTable(body, `recordings-${phone.id}`, {
     rows: recs, empty: "Brak nagrań.", defaultSort: [0, 1],
     columns: [
-      { label: "Czas (UTC)", sort: (recording) => recording.time_utc, html: (recording) => formatTime(recording.time_utc) },
+      { label: "Czas lokalny", sort: (recording) => recording.time, html: (recording) => formatTime(recording.time) },
       { label: "Aplikacja", sort: (recording) => recording.app, html: (recording) => escapeHtml(recording.app) },
       { label: "Nagranie", sort: (recording) => recording.name, html: (recording) => `${escapeHtml(recording.name)}${recording.path ? `<br><audio controls preload="none" src="${fileUrl(phone.id, recording.path)}"></audio>` : ""}` },
       { label: "Długość", sort: (recording) => recording.duration_s, html: (recording) => (recording.duration_s != null ? `${recording.duration_s} s` : "") },
@@ -848,12 +848,12 @@ async function viewImages(body, phone) {
       if (viewState.onlyText && !image.ocr_text) return false;
       if (viewState.onlyObjects && !image.labels) return false;
       return words.every((word) => haystack[index].includes(word));
-    }).sort((first, second) => String(images[second].time_utc || "").localeCompare(String(images[first].time_utc || "")));
+    }).sort((first, second) => String(images[second].time || "").localeCompare(String(images[first].time || "")));
   };
   const card = (image, index) => `<figure class="image-card" data-index="${index}">
       <img loading="lazy" src="${fileUrl(phone.id, image.path)}" alt="${escapeHtml(image.translated_text || image.description || image.name)}">
       <figcaption>
-        <div class="small hint">${formatTime(image.time_utc)} · ${escapeHtml(image.app || "")} · ${image.width}×${image.height}${image.taken_utc ? " · wykonane" : ""}</div>
+        <div class="small hint">${formatTime(image.time)} · ${escapeHtml(image.app || "")} · ${image.width}×${image.height}${image.taken_utc ? " · wykonane" : ""}</div>
         <div>${escapeHtml(image.translated_text || image.description || "brak opisu")}</div>
         ${image.labels ? `<div class="small">Obiekty: ${escapeHtml(image.labels)}</div>` : ""}
         ${image.ocr_text ? `<div class="ocr small"><b>Tekst na obrazie:</b> ${escapeHtml(image.ocr_text)}</div>` : ""}
@@ -905,9 +905,9 @@ async function viewTopics(body, phone) {
     const element = document.createElement("details");
     element.className = "card topic";
     element.innerHTML = `<summary><b>${escapeHtml(topic.label)}</b> <span class="badge">${topic.count}</span>
-        <span class="hint small"> ${escapeHtml((topic.first_utc || "").slice(0, 10))} – ${escapeHtml((topic.last_utc || "").slice(0, 10))}${topic.contacts.length ? " · " + escapeHtml(topic.contacts.join(", ")) : ""}</span>
+        <span class="hint small"> ${escapeHtml((topic.first || "").slice(0, 10))} – ${escapeHtml((topic.last || "").slice(0, 10))}${topic.contacts.length ? " · " + escapeHtml(topic.contacts.join(", ")) : ""}</span>
         <div class="small">${escapeHtml(topic.description)}</div></summary>
-      <div class="topic-texts">${topic.texts.map((entry) => `<div class="topic-text"><span class="hint small">${formatTime(entry.time_utc)} · ${escapeHtml(entry.kind)} ${escapeHtml(dirLabel(entry.direction))} ${escapeHtml(entry.who || "")}</span><br>${escapeHtml(entry.text)}</div>`).join("")}</div>`;
+      <div class="topic-texts">${topic.texts.map((entry) => `<div class="topic-text"><span class="hint small">${formatTime(entry.time)} · ${escapeHtml(entry.kind)} ${escapeHtml(dirLabel(entry.direction))} ${escapeHtml(entry.who || "")}</span><br>${escapeHtml(entry.text)}</div>`).join("")}</div>`;
     box.appendChild(element);
   }
   findElement(".refresh", body).onclick = async () => {
@@ -935,7 +935,7 @@ async function viewClusters(body, phone) {
       { label: "Dni", sort: (cluster) => cluster.days, text: (cluster) => cluster.dates.join(" "), html: (cluster) => `${cluster.days}<br><span class="hint small">${escapeHtml(cluster.dates.slice(0, 3).join(", "))}${cluster.dates.length > 3 ? "…" : ""}</span>` },
       { label: "Pora dnia", sort: (cluster) => DAYPART_ORDER.indexOf(dominantDaypart(cluster)), text: (cluster) => dominantDaypart(cluster),
         html: (cluster) => DAYPART_ORDER.filter((daypart) => cluster.dayparts[daypart]).map((daypart) => `${daypart} ${cluster.dayparts[daypart]}`).join("<br>") || '<span class="hint small">brak czasu</span>' },
-      { label: "Okres (UTC)", sort: (cluster) => cluster.first_utc, html: (cluster) => (cluster.first_utc ? `${formatTime(cluster.first_utc)}<br>${formatTime(cluster.last_utc)}` : '<span class="hint small">bez czasu</span>') },
+      { label: "Okres (czas lokalny)", sort: (cluster) => cluster.first, html: (cluster) => (cluster.first ? `${formatTime(cluster.first)}<br>${formatTime(cluster.last)}` : '<span class="hint small">bez czasu</span>') },
       { label: "Wiarygodność", sort: (cluster) => RELIABILITY_RANK[cluster.reliability], text: (cluster) => cluster.reliability, html: (cluster) => badge(cluster.reliability) },
     ],
     filters: [{ label: "Wiarygodność", value: (cluster) => cluster.reliability, order: (value) => RELIABILITY_RANK[value] },
@@ -1048,7 +1048,7 @@ async function renderLinks(root) {
         <b>${escapeHtml(names[link.phone_a])} ↔ ${escapeHtml(names[link.phone_b])}: bezpośrednia komunikacja – ${link.count} wiadomości</b>
         <div class="small hint">${escapeHtml(names[link.phone_b])} jest zapisany w ${escapeHtml(names[link.phone_a])} pod numerem ${escapeHtml(link.number_of_b_in_a || "?")};
           ${escapeHtml(names[link.phone_a])} w ${escapeHtml(names[link.phone_b])} pod numerem ${escapeHtml(link.number_of_a_in_b || "?")}.</div>
-        <ul class="small mb-0 mt-1">${link.examples.map((example) => `<li>${formatTime(example.time_utc)} · od ${escapeHtml(example.from)}: „${escapeHtml(example.text)}”</li>`).join("")}</ul></div>`).join("");
+        <ul class="small mb-0 mt-1">${link.examples.map((example) => `<li>${formatTime(example.time)} · od ${escapeHtml(example.from)}: „${escapeHtml(example.text)}”</li>`).join("")}</ul></div>`).join("");
   }).catch((error) => { const box = findElement("#l-network", root); if (box) box.textContent = error.message; });
   api(`/api/cases/${state.caseId}/shared-clusters`).then((shared) => {
     const box = findElement("#l-clusters", root);
@@ -1086,10 +1086,10 @@ async function renderLinks(root) {
   dataTable(findElement("#l-places", root), `links-places-${state.caseId}`, {
     rows: places, empty: empty || "Brak wspólnych miejsc.", defaultSort: [2, 1],
     columns: [
-      { label: "Telefon A", sort: (entry) => entry.point_a.time_utc, text: (entry) => `${entry.phone_a} ${entry.point_a.place} ${entry.point_a.reliability}`,
-        html: (entry) => `<b>${escapeHtml(entry.phone_a)}</b>: ${escapeHtml(entry.point_a.place || "pozycja")}<br><span class="hint small">${escapeHtml(entry.point_a.time_utc || "bez czasu")} · ${badge(entry.point_a.reliability)}</span>` },
-      { label: "Telefon B", sort: (entry) => entry.point_b.time_utc, text: (entry) => `${entry.phone_b} ${entry.point_b.place} ${entry.point_b.reliability}`,
-        html: (entry) => `<b>${escapeHtml(entry.phone_b)}</b>: ${escapeHtml(entry.point_b.place || "pozycja")}<br><span class="hint small">${escapeHtml(entry.point_b.time_utc || "bez czasu")} · ${badge(entry.point_b.reliability)}</span>` },
+      { label: "Telefon A", sort: (entry) => entry.point_a.time, text: (entry) => `${entry.phone_a} ${entry.point_a.place} ${entry.point_a.reliability}`,
+        html: (entry) => `<b>${escapeHtml(entry.phone_a)}</b>: ${escapeHtml(entry.point_a.place || "pozycja")}<br><span class="hint small">${escapeHtml(entry.point_a.time || "bez czasu")} · ${badge(entry.point_a.reliability)}</span>` },
+      { label: "Telefon B", sort: (entry) => entry.point_b.time, text: (entry) => `${entry.phone_b} ${entry.point_b.place} ${entry.point_b.reliability}`,
+        html: (entry) => `<b>${escapeHtml(entry.phone_b)}</b>: ${escapeHtml(entry.point_b.place || "pozycja")}<br><span class="hint small">${escapeHtml(entry.point_b.time || "bez czasu")} · ${badge(entry.point_b.reliability)}</span>` },
       { label: "Zgodność", sort: (entry) => (entry.same_name ? -1 : entry.distance_km), text: (entry) => (entry.same_name ? "ta sama nazwa" : `${entry.distance_km} km`),
         html: (entry) => (entry.same_name ? "ta sama nazwa" : `${entry.distance_km} km od siebie`) },
     ],

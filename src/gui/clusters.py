@@ -1,59 +1,39 @@
-import os
 import re
 from collections import Counter
-from datetime import datetime, timezone
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from datetime import datetime
 
 import numpy
 from sklearn.cluster import DBSCAN
 
-from geo import device_zone, haversine_km
-from gui import analysis, owners, records
+from geo import haversine_km
+from gui import analysis, owners, records, tabs
+from gui.timeframe import Timeframe, phone_zone
 
 CLUSTER_RADIUS_KM = 0.15
 SHARED_RADIUS_KM = 0.3
-RELIABILITY_RANK = {"wysoka": 0, "średnia": 1, "niska": 2}
 DAYPARTS = (("noc", 0, 6), ("rano", 6, 12), ("popołudnie", 12, 18), ("wieczór", 18, 24))
 GENERIC_NAMES = {"twoja lokalizacja", "your location", "moja lokalizacja", "ostatnia znana pozycja gps (last known fix)",
                  "pozycja", "odrzucone trafienie dekodera"}
 
 
-def phone_zone(db_path):
-    with analysis.open_ro(db_path) as db:
-        try:
-            reference = device_zone(db) if analysis.has_table(db, "files") else None
-        except Exception:
-            reference = None
-    try:
-        return ZoneInfo(reference["zone"]) if reference else timezone.utc
-    except ZoneInfoNotFoundError:
-        return timezone.utc
-
-
-def to_local(time_utc, zone):
-    try:
-        return datetime.strptime(time_utc[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).astimezone(zone)
-    except (TypeError, ValueError):
-        return None
-
-
 def location_clusters(db_path):
-    points = [point for point in analysis.locations(db_path) if point.get("latitude") is not None]
+    points = [point for point in tabs.locations(db_path) if point.get("latitude") is not None]
     if not points:
         return {"zone": None, "clusters": []}
     zone = phone_zone(db_path)
+    frame = Timeframe(zone)
     coords = numpy.radians([[point["latitude"], point["longitude"]] for point in points])
     labels = DBSCAN(eps=CLUSTER_RADIUS_KM / 6371.0, min_samples=1, metric="haversine",
                     algorithm="ball_tree").fit_predict(coords)
     clusters = []
     for label in sorted(set(labels)):
         members = [point for point, point_label in zip(points, labels) if point_label == label]
-        local = [local_time for local_time in (to_local(point["time_utc"], zone) for point in members if point.get("time_utc")) if local_time]
+        local = [local_time for local_time in (frame.local(point["time_utc"]) for point in members) if local_time]
         names = Counter(name for name in ((point.get("place") or point.get("address")) for point in members)
                         if name and name.strip().casefold() not in GENERIC_NAMES)
         kinds = Counter(name for name in (point.get("place") for point in members) if name and name.strip().casefold() in GENERIC_NAMES)
         dayparts = Counter(next(name for name, start_hour, end_hour in DAYPARTS if start_hour <= local_time.hour < end_hour) for local_time in local)
-        best = min((point.get("reliability") for point in members), key=lambda reliability: RELIABILITY_RANK.get(reliability, 3))
+        best = min((point.get("reliability") for point in members), key=lambda reliability: tabs.RELIABILITY_RANK.get(reliability, 3))
         times = sorted(point["time_utc"] for point in members if point.get("time_utc"))
         clusters.append({
             "latitude": round(float(numpy.mean([point["latitude"] for point in members])), 6),
@@ -65,13 +45,13 @@ def location_clusters(db_path):
             "with_time": len(local),
             "days": len({local_time.date() for local_time in local}),
             "dates": sorted({local_time.date().isoformat() for local_time in local}),
-            "first_utc": times[0] if times else None,
-            "last_utc": times[-1] if times else None,
+            "first": frame.text(times[0]) if times else None,
+            "last": frame.text(times[-1]) if times else None,
             "dayparts": {name: dayparts.get(name, 0) for name, _, _ in DAYPARTS},
             "reliability": best,
             "sources": [source for source, _ in Counter(point.get("found_by") for point in members).most_common()],
         })
-    clusters.sort(key=lambda cluster: (RELIABILITY_RANK.get(cluster["reliability"], 3), -cluster["count"], -cluster["days"]))
+    clusters.sort(key=lambda cluster: (tabs.RELIABILITY_RANK.get(cluster["reliability"], 3), -cluster["count"], -cluster["days"]))
     for number, cluster in enumerate(clusters, 1):
         cluster["id"] = number
         cluster["label"] = cluster["name"] or (f"{cluster['generic']} ({cluster['latitude']:.4f}, {cluster['longitude']:.4f})" if cluster.get("generic")
@@ -80,7 +60,7 @@ def location_clusters(db_path):
 
 
 def shared_clusters(phones):
-    ready = [phone for phone in phones if phone.get("db_path") and os.path.exists(phone["db_path"])]
+    ready = records.ready_phones(phones)
     per_phone = {phone["id"]: location_clusters(phone["db_path"])["clusters"] for phone in ready}
     names = {phone["id"]: phone["name"] for phone in ready}
     shared = []
@@ -125,6 +105,7 @@ def direct_links(phones):
     rows = {phone["id"]: message_rows(phone["db_path"]) for phone in phones}
     lids = {phone["id"]: records.lids(phone["db_path"]) for phone in phones}
     for index, phone_a in enumerate(phones):
+        frame = Timeframe(phone_zone(phone_a["db_path"]))
         for phone_b in phones[index + 1:]:
             by_text = {}
             for position, (time_utc, direction, contact, body) in enumerate(rows[phone_b["id"]]):
@@ -143,7 +124,7 @@ def direct_links(phones):
                     continue
                 _, position, other_contact = min(options, key=lambda option: option[:2])
                 used.add(position)
-                matches.append({"time_utc": time_utc, "text": str(body)[:120], "from": phone_a["name"] if direction == "sent" else phone_b["name"]})
+                matches.append({"time": frame.text(time_utc), "text": str(body)[:120], "from": phone_a["name"] if direction == "sent" else phone_b["name"]})
                 for counter, value, phone in ((numbers_a, contact, phone_a), (numbers_b, other_contact, phone_b)):
                     key = analysis.number_key(value, lids[phone["id"]])
                     if key:
@@ -156,7 +137,7 @@ def direct_links(phones):
 
 
 def contact_network(phones):
-    ready = [phone for phone in phones if phone.get("db_path") and os.path.exists(phone["db_path"]) and records.ready(phone["db_path"])]
+    ready = records.ready_phones(phones)
     direct = direct_links(ready)
     own_numbers, case_lids = {}, {}
     for phone in ready:

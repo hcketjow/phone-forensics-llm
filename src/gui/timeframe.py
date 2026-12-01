@@ -1,6 +1,11 @@
+import os
 import re
+import sqlite3
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from geo import device_zone
 from gui import analysis, periods
 
 MONTH = r"(?:stycz|lut|marc|kwie|maj|czerw|lip|sierp|wrze|pazdz|listop|grud)"
@@ -8,6 +13,20 @@ HOUR = rf"(?:godz\w*\.? ?)?(\d{{1,2}})(?::(\d{{2}}))?(?!\d|\s*{MONTH}|[./-]\d)"
 DAYPARTS = ((r"\bprzed poludniem\b", 8, 12, "przed południem"), (r"\bpo poludniu\b|\bpopoludni\w*", 12, 18, "po południu"),
             (r"\bwiecz\w*", 18, 24, "wieczorem"), (r"\bw nocy\b|\bnoca\b", 22, 6, "w nocy"),
             (r"\brano\b|\brankiem\b", 5, 12, "rano"), (r"\bw poludnie\b", 11, 14, "w południe"))
+
+
+@lru_cache(maxsize=64)
+def zone_at(db_path, modified):
+    with analysis.open_ro(db_path) as db:
+        try:
+            reference = device_zone(db) if analysis.has_table(db, "files") else None
+            return ZoneInfo(reference["zone"]) if reference else timezone.utc
+        except (sqlite3.Error, ZoneInfoNotFoundError, KeyError, ValueError):
+            return timezone.utc
+
+
+def phone_zone(db_path):
+    return zone_at(db_path, os.path.getmtime(db_path))
 
 
 def detect_hours(question):

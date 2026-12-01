@@ -3,11 +3,10 @@ import re
 
 from geo import haversine_km
 from gui import analysis, people, records
+from gui.records import BUFFER, DEVICE, OWN_POSITION, ROUTE, SEARCHED, SUGGESTED, UNTIMED
 
 QUESTION = re.compile(r"gdzie (?:\w+ ){0,5}?(?:byl|przebyw|znajdow|spotkal)|\blokalizac\w*|\bpozycj[aeio]\w*|\bprzebywa\w*|czy (?:\w+ ){1,4}?byl[aoiy]?\w* (?:w|na|we|przy)\b"
                       r"|(?:w|na) (?:tym samym|jednym) miejsc|\bgdzie (?:\w+ ){0,3}telefon")
-OWN_POSITION = {"twoja lokalizacja", "your location", "moja lokalizacja"}
-DEVICE, UNTIMED, BUFFER, SEARCHED, ROUTE, SUGGESTED = range(6)
 TITLES = {DEVICE: "POZYCJE URZĄDZENIA (odczyt położenia telefonu o podanej godzinie)",
           BUFFER: "PRAWDOPODOBNE POZYCJE URZĄDZENIA (z bufora Map; godzina to czas zapisu pliku, nie odczytu)",
           UNTIMED: "POZYCJE URZĄDZENIA BEZ CZASU (telefon tam był, nie wiadomo kiedy)",
@@ -17,30 +16,19 @@ SHORT = {DEVICE: "Pozycja urządzenia", BUFFER: "Prawdopodobna pozycja urządzen
 NEAR_NAME_KM, TOGETHER_KM, TOGETHER_MIN, MAX_LINES = 0.1, 0.3, 60, 40
 
 
-def category(row):
-    source, place = row["source"] or "", analysis.strip_pl(row["place"] or "").strip()
-    if row["reliability"] == "fizyczna":
-        return DEVICE if row["time_utc"] else UNTIMED
-    if "cache " in source and "place cache" not in source and place in OWN_POSITION:
-        return BUFFER
-    if "search history" in source:
-        return SEARCHED
-    return ROUTE if "route" in source else SUGGESTED
-
-
 def quote(row):
     return next((entry.get("quote") for entry in json.loads(row["szczegoly"] or "{}").get("agent_lokalizacje", ())), None)
 
 
 def load(tools, phone):
     rows = [{"time_utc": row["time_utc"], "latitude": row["latitude"], "longitude": row["longitude"], "place": row["nazwa"] if row["nazwa"] != row["miejscowosc"] else None, "locality": row["miejscowosc"],
-             "source": row["zrodlo"], "reliability": row["wiarygodnosc"]}
+             "source": row["zrodlo"], "reliability": row["wiarygodnosc"], "category": records.place_category(row)}
             for row in records.read(phone["db_path"], "miejsca", "latitude IS NOT NULL AND metoda NOT IN ('agent', 'agent (tekst)')")
             if row["wiarygodnosc"] != "szum dekodera"]
     mentions = [{"time_utc": row["time_utc"], "place": row["nazwa"], "address": row["adres"], "source": row["zrodlo"], "quote": quote(row)}
                 for row in records.read(phone["db_path"], "miejsca", "metoda IN ('agent', 'agent (tekst)') AND (nazwa IS NOT NULL OR adres IS NOT NULL)")]
     for row in rows:
-        row.update(phone=phone["name"], category=category(row))
+        row["phone"] = phone["name"]
     named = [row for row in rows if row["category"] in (SEARCHED, ROUTE) and row["place"] and analysis.strip_pl(row["place"]) not in OWN_POSITION]
     for row in rows:
         if row["category"] in (DEVICE, UNTIMED, BUFFER):

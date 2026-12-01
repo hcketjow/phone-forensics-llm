@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from adapters import BIELIK_MODEL, OLLAMA_NUM_GPU, PROJECT_DIR
-from gui import analysis, clusters, embeddings, jobs, store, tools, topics
+from gui import clusters, embeddings, jobs, records, store, tabs, tools, topics
 from ollama_env import estimate_tokens, request_ctx
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -47,6 +47,8 @@ def phone_or_404(phone_id):
 def ready_db(phone):
     if not phone.get("db_path") or not os.path.exists(phone["db_path"]):
         raise ApiError(409, f"dane telefonu nie są jeszcze gotowe (status: {phone['status']})")
+    if not records.ready(phone["db_path"]):
+        raise ApiError(409, "baza nie ma jeszcze wspólnych tabel – uruchom: python src/unified.py \"" + phone["db_path"] + "\"")
     return phone["db_path"]
 
 
@@ -165,7 +167,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"ok": True})
 
     def case_links(self, query, case_id):
-        self.send_json(analysis.links(case_or_404(case_id)["phones"]))
+        self.send_json(tabs.links(case_or_404(case_id)["phones"]))
 
     def detected(self, query):
         self.send_json(jobs.detected_extractions())
@@ -250,28 +252,28 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"status": phone["status"], "stage": phone["stage"], "error": phone["error"], "log": text})
 
     def phone_overview(self, query, phone_id):
-        self.send_json(analysis.overview(ready_db(phone_or_404(phone_id))))
+        self.send_json(tabs.overview(ready_db(phone_or_404(phone_id))))
 
     def phone_conversations(self, query, phone_id):
-        self.send_json(analysis.conversations(ready_db(phone_or_404(phone_id))))
+        self.send_json(tabs.conversations(ready_db(phone_or_404(phone_id))))
 
     def phone_messages(self, query, phone_id):
-        self.send_json(analysis.messages(ready_db(phone_or_404(phone_id)), query.get("source", ""), query.get("contact", "")))
+        self.send_json(tabs.messages(ready_db(phone_or_404(phone_id)), query.get("source", ""), query.get("contact", "")))
 
     def phone_calls(self, query, phone_id):
-        self.send_json(analysis.calls(ready_db(phone_or_404(phone_id))))
+        self.send_json(tabs.calls(ready_db(phone_or_404(phone_id))))
 
     def phone_persons(self, query, phone_id):
-        self.send_json(analysis.persons(ready_db(phone_or_404(phone_id))))
+        self.send_json(tabs.persons(ready_db(phone_or_404(phone_id))))
 
     def phone_locations(self, query, phone_id):
-        self.send_json(analysis.locations(ready_db(phone_or_404(phone_id))))
+        self.send_json(tabs.locations(ready_db(phone_or_404(phone_id))))
 
     def phone_recordings(self, query, phone_id):
-        self.send_json(analysis.recordings(ready_db(phone_or_404(phone_id))))
+        self.send_json(tabs.recordings(ready_db(phone_or_404(phone_id))))
 
     def phone_images(self, query, phone_id):
-        self.send_json(analysis.images(ready_db(phone_or_404(phone_id))))
+        self.send_json(tabs.images(ready_db(phone_or_404(phone_id))))
 
     def phone_clusters(self, query, phone_id):
         self.send_json(clusters.location_clusters(ready_db(phone_or_404(phone_id))))
@@ -292,7 +294,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(clusters.contact_network(case_or_404(case_id)["phones"]))
 
     def case_range(self, query, case_id):
-        self.send_json(analysis.case_range(case_or_404(case_id)["phones"]))
+        self.send_json(tabs.case_range(case_or_404(case_id)["phones"]))
 
     def case_shared_clusters(self, query, case_id):
         self.send_json(clusters.shared_clusters(case_or_404(case_id)["phones"]))
@@ -302,7 +304,7 @@ class Handler(BaseHTTPRequestHandler):
         roots = [phone.get("source_path"), phone.get("extraction_root"),
                  os.path.dirname(phone["db_path"]) if phone.get("db_path") else None]
         path = query.get("path", "")
-        listed = bool(path) and phone.get("db_path") and analysis.listed_file(phone["db_path"], path)
+        listed = bool(path) and phone.get("db_path") and records.ready(phone["db_path"]) and tabs.listed_file(phone["db_path"], path)
         if not path or not (inside(path, roots) or listed):
             raise ApiError(403, "plik spoza danych tego telefonu")
         self.send_file(path if os.path.isabs(path) else os.path.join(PROJECT_DIR, path))

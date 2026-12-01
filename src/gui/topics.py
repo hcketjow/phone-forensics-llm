@@ -10,8 +10,9 @@ from sklearn.cluster import KMeans
 
 from adapters import BIELIK_MODEL
 from agents import OllamaJSON
-from gui import analysis, embeddings
+from gui import analysis, embeddings, tabs
 from gui.store import APP_DIR, now
+from gui.timeframe import Timeframe, phone_zone
 
 CACHE_PATH = os.path.join(APP_DIR, "topics.db")
 MIN_TEXTS = 6
@@ -35,7 +36,7 @@ def signature(items):
 
 
 def phone_items(phone):
-    return [item for item in analysis.text_items([phone]) if len((item.get("text") or "").split()) >= 2]
+    return [item for item in tabs.text_items(phone) if len((item.get("text") or "").split()) >= 2]
 
 
 def cached(phone):
@@ -43,7 +44,15 @@ def cached(phone):
     with _cache() as db:
         row = db.execute("SELECT data FROM topics WHERE db_path = ? AND signature = ?",
                          (phone["db_path"], signature(items))).fetchone()
-    return json.loads(row[0]) if row else None
+    return with_local_times(phone["db_path"], json.loads(row[0])) if row else None
+
+
+def with_local_times(db_path, data):
+    frame = Timeframe(phone_zone(db_path))
+    for topic in data["topics"]:
+        topic.update(first=frame.text(topic["first_utc"]), last=frame.text(topic["last_utc"]))
+        tabs.local_times(db_path, topic["texts"])
+    return data
 
 
 def status(phone):

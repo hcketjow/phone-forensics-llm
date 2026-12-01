@@ -6,14 +6,21 @@ import threading
 import numpy
 
 from agent_fields import normalized
-from gui import analysis, embeddings, people, places, records, talks, threats
+from gui import analysis, embeddings, people, pictures, places, records, talks, threats
 from ollama_env import estimate_tokens
 
 CHUNK_MESSAGES, CHUNK_OVERLAP, CHUNK_GAP_S = 8, 2, 6 * 3600
 TOP_EACH, FUSION, PERSON_BONUS = 40, 60, 0.012
 EVIDENCE_TOKENS, MIN_IMAGE_PX, MAX_SENTENCES = 3600, 200, 6
 MIN_SIMILARITY, MIN_QUOTE, MIN_SUPPORT = 0.42, 6, 0.45
-USER_IMAGES = re.compile(r"(?i)camera|dcim|whatsapp|gallery|screenshot|download|messag|telegram|signal|instagram|facebook")
+USER_IMAGES = re.compile(r"/(?:media|storage/emulated)/\d+/(?!Android/(?:data|obb)/)|/Photos/(?!other/)[^/]+/|/app_parts/|/com\.whatsapp/files/(?:\.Shared/|me\.jpg)|/org\.telegram[^/]*/")
+NOT_PHOTOS = re.compile(r"(?i)sticker|/\.thumbnails/")
+INFERENCE_CLAUSE = re.compile(r"(?i),?\s*co\s+(?:potwierdza|wskazuje|sugeruje|oznacza|świadczy)[^.]*")
+INFERENCE = re.compile(r"mozna (?:stwierdzic|wnioskowac|uznac|przypuszczac)|na podstawie|swiadcz\w*|suger\w*|prawdopodobnie|zapewne|wskazuj\w*|potwierdz\w*|moze byc|moga byc|byc moze|wszystkie \w+ sa\b|wynika z")
+DETAIL = re.compile(r"\w+\.(?:jpe?g|png|webp|opus|mp4|pdf)\b|\b\d{7,}\b|\b\d{1,2}:\d{2}\b")
+PROPER_NAME = re.compile(r"(?<![.!?:„\"'(] )(?<!^)\b[A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]{3,}")
+SIDES = re.compile(r"(?:Połączenie )?(?:[\d-]{10} [\d:]{8}|bez czasu): ([^:„]+?) → ([^:„]+?): ")
+RECEIVING = re.compile(r"\b(?:dosta[lw]|otrzym|odebra|odbier|zosta[lw])\w*")
 DEVICE_EVENTS = "rodzaj IS NULL AND (zdarzenie LIKE 'phone started%' OR zdarzenie LIKE 'SIM%' OR zdarzenie LIKE 'device s%' OR zdarzenie LIKE '%airplane%')"
 INDEXES, LOCK = {}, threading.Lock()
 SCHEMA = {"type": "object", "required": ["jest_odpowiedz", "zdania"], "properties": {
@@ -57,8 +64,13 @@ def conversations(tools):
             yield "rozmowa", [message_entry(item, tools) for item in part]
 
 
+def user_image(image):
+    paths = " ".join(path for path in (image["sciezka"], records.file_path(image), records.detail(image, "path", ("photos",))) if path)
+    return bool(USER_IMAGES.search(paths)) and not NOT_PHOTOS.search(paths) and max(image["width"] or 0, image["height"] or 0) >= MIN_IMAGE_PX
+
+
 def other_documents(tools):
-    frame = tools.timeframe
+    frame, senders = tools.timeframe, pictures.origins(tools)
     for record in talks.load(tools, "calls"):
         yield "połączenie", [entry("Połączenie " + talks.line(record, tools, True)[2:], record["time_utc"], (record["sender"][0], record["receiver"][0]))]
     for item in records.texts(tools.phones):
@@ -69,9 +81,11 @@ def other_documents(tools):
         owner, keys = tools.owner_name(phone["name"]), tuple(tools.owner_of(phone["name"])["numbers"])
         for image in records.images(phone["db_path"]):
             description = image["tlumaczenie"] or image["opis"]
-            if description and USER_IMAGES.search(f"{image['aplikacja']} {image['sciezka']}") and "sticker" not in (image["sciezka"] or "").lower() and max(image["width"] or 0, image["height"] or 0) >= MIN_IMAGE_PX:
-                yield "zdjęcie", [entry(f"{frame.text(image['time_utc'])}: zdjęcie {image['nazwa']} w telefonie {phone['name']} ({image['aplikacja']}), opis automatyczny: "
-                                        f"{description}" + (f"; obiekty: {image['obiekty']}" if image["obiekty"] else ""), image["time_utc"])]
+            key = (phone["name"], image["nazwa"])
+            if description and user_image(image) and senders.get(key, True) is not None:
+                time_utc, sender = senders.get(key) or (image["time_utc"], None)
+                yield "zdjęcie", [entry(f"{frame.text(time_utc)}: zdjęcie {image['nazwa']} w telefonie {phone['name']} ({'zrobione aparatem telefonu' if records.camera_image(image) else sender or 'nadawca i autor nieustaleni'}), opis automatyczny: "
+                                        f"{description}" + (f"; obiekty: {image['obiekty']}" if image["obiekty"] else ""), time_utc)]
         rows, _ = places.load(tools, phone)
         for row in places.distinct([row for row in rows if row["category"] in places.TITLES]):
             yield "miejsce", [entry(f"{places.SHORT[row['category']]}, telefon {phone['name']} ({owner}): {places.line(row, tools)[2:]}", row["time_utc"], keys)]
@@ -201,6 +215,43 @@ def quoted(quote, item):
     return len(wanted) >= MIN_QUOTE and any(wanted in normalized(re.sub(r"[„”\"'…]", "", text or "")) for text in (item["text"], item["translated"]))
 
 
+def without_inference(text, item):
+    text = INFERENCE_CLAUSE.sub("", text).strip()
+    known = analysis.strip_pl(f"{item['text']} {item['translated'] or ''}")
+    return None if any(match.group(0) not in known for match in INFERENCE.finditer(analysis.strip_pl(text))) else text
+
+
+def names_present(text, item, tools, known):
+    source = people.NAME_WORD.findall(f"{item['text']} {item['translated'] or ''}")
+    source += [part for phone in tools.phones if phone["name"] in item["text"] for part in people.NAME_WORD.findall(tools.owner_name(phone["name"]))]
+    words = people.NAME_WORD.findall(text)
+    for labels in known.values():
+        parts = {part for label in labels for part in people.NAME_WORD.findall(label)}
+        if any(people.same_name(word, part) for word in words for part in parts) and not any(people.same_name(word, part) for word in source for part in parts):
+            return False
+    return True
+
+
+def details_present(text, item, tools):
+    source = f"{item['text']} {item['translated'] or ''}".lower()
+    plain = analysis.strip_pl(source) + " " + analysis.strip_pl(" ".join(tools.owner_name(phone["name"]) for phone in tools.phones))
+    return all(detail.lower() in source for detail in DETAIL.findall(text)) and all(
+        analysis.strip_pl(name)[:4] in plain for name in PROPER_NAME.findall(text))
+
+
+def author_matches(text, item, known):
+    sides = SIDES.match(item["text"])
+    words = people.NAME_WORD.findall(text)
+    if not sides or not words or RECEIVING.search(analysis.strip_pl(text)):
+        return True
+    sender, receiver = (people.NAME_WORD.findall(side) for side in sides.groups())
+    subject = [part for labels in known.values() for label in labels for part in people.NAME_WORD.findall(label)
+               if analysis.strip_pl(part) == analysis.strip_pl(words[0])]
+    if not subject:
+        return True
+    return any(people.same_name(part, name) for part in subject for name in sender) or not any(people.same_name(part, name) for part in subject for name in receiver)
+
+
 def answer(question, tools, header, rules, dialog, ask_model, emit):
     documents, best = search(f"{question} {dialog[-300:]}" if dialog and len(question) < 30 else question, tools, emit)
     numbered, text = evidence(documents, tools.timeframe, EVIDENCE_TOKENS)
@@ -212,21 +263,22 @@ def answer(question, tools, header, rules, dialog, ask_model, emit):
     prompt = (f"{rules}\n\n{header}\n\n" + (f"DOTYCHCZASOWA ROZMOWA:\n{dialog}\n\n" if dialog else "")
               + f"WPISY Z TELEFONÓW (numer w nawiasie to źródło):\n{text}\n\nPYTANIE: {question}")
     result = ask_model(prompt, SCHEMA)
-    kept, dropped = [], 0
+    kept, dropped, known = [], 0, people.known_people(tools.phones, tools.owner_list())
     for sentence in result.get("zdania", []):
         item = numbered.get(sentence.get("zrodlo"))
         if item is None or not quoted(sentence.get("cytat"), item):
             item = next((other for other in numbered.values() if quoted(sentence.get("cytat"), other)), None)
-        if item is None:
+        text = without_inference(re.sub(r"\s*\(źródł[oa]:?[^)]*\)", "", sentence["tekst"]).strip(), item) if item else None
+        if not text or not names_present(text, item, tools, known) or not details_present(text, item, tools) or not author_matches(text, item, known):
             dropped += 1
         else:
-            kept.append((re.sub(r"\s*\(źródł[oa]:?[^)]*\)", "", sentence["tekst"]).strip(), item))
+            kept.append((text, item))
     if kept and embeddings.available(tools.endpoint):
         left = embeddings.embed_texts([text for text, _ in kept], tools.endpoint)
         right = embeddings.embed_texts([item["text"].split(": ", 1)[-1] + (f" {item['translated']}" if item["translated"] else "") for _, item in kept], tools.endpoint)
         matching = [pair for pair, score in zip(kept, (left * right).sum(axis=1)) if score >= MIN_SUPPORT]
         dropped += len(kept) - len(matching)
-        kept = list(dict(((normalized(text), item["text"]), (text, item)) for text, item in matching).values())
+        kept = list({normalized(text): (text, item) for text, item in reversed(matching)}.values())[::-1]
     removed = f"\n\nUsunięto {dropped} zdań bez pokrycia w danych." if dropped else ""
     if not kept or not result.get("jest_odpowiedz", True):
         return nothing + removed

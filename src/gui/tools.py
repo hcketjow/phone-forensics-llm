@@ -4,8 +4,8 @@ from datetime import date
 
 import requests
 
-from gui import analysis, clusters, facts, owners, periods, places, rag, records, talks, threats
-from gui.timeframe import Timeframe, detect_hours
+from gui import analysis, clusters, facts, owners, periods, pictures, places, quotes, rag, records, talks, threats
+from gui.timeframe import Timeframe, detect_hours, phone_zone
 from ollama_env import estimate_tokens, was_truncated
 
 
@@ -17,7 +17,7 @@ class CaseTools:
         self.phones = [phone for phone in self.phones if phone["name"] not in self.missing]
         self.first, self.last = records.span(self.phones)
         self._network = self._owners = None
-        self.timeframe = Timeframe(clusters.phone_zone(self.phones[0]["db_path"]) if self.phones else None)
+        self.timeframe = Timeframe(phone_zone(self.phones[0]["db_path"]) if self.phones else None)
 
     def network(self):
         if self._network is None:
@@ -82,8 +82,8 @@ def answer(case, question, history, rules, endpoint, model, options, emit, perio
     def ask_model(prompt, schema=None):
         return ask(endpoint, model, prompt, options, schema)
 
-    by_code = (threats.answer(question, tools, ask_model, emit) or facts.answer(question, tools) or places.answer(question, tools)
-               or talks.answer(question, tools, ask_model, emit))
+    by_code = (quotes.answer(question, tools) or threats.answer(question, tools, ask_model, emit) or pictures.answer(question, tools)
+               or facts.answer(question, tools) or places.answer(question, tools) or talks.answer(question, tools, ask_model, emit))
     if by_code:
         return by_code
     dialog = "\n".join(f"{'Śledczy' if message['role'] == 'user' else 'Asystent'}: {analysis.clip(message['content'], 300)}"

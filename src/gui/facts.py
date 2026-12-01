@@ -4,6 +4,7 @@ from gui import analysis, clusters, people, records, talks
 
 LINKS = re.compile(r"telefon\w* .*(kontakt|komunik|powiaz|zwiaz|lacz|znaj)|powiazan|wspoln\w* (kontakt|numer|znajom)")
 PERSON = re.compile(r"^(kim|kto to) (jest|byl)|^kto to |jaki (jest |ma )?numer(?! rejestr| konta| buta| domu| pokoju| lini| autobus)|podaj numer(?! rejestr| konta)|co wiadomo o|dane kontaktowe")
+SEARCHES = re.compile(r"^(?:czego|co|jakie|ktore|pokaz|wymien|ile)\b.*(?:szuka\w*|wyszuk\w*)")
 COUNTS = ((r"zdjec|obraz", lambda path: len(records.images(path)), "zdjęcia i obrazy"),
           (r"nagran", lambda path: records.count(path, "media", "metoda LIKE '%whisper%'"), "nagrania"),
           (r"kontakt", lambda path: len(records.contacts(path)), "wpisy w kontaktach"),
@@ -19,7 +20,7 @@ def links(tools):
         a, b = names[link["phone_a"]], names[link["phone_b"]]
         lines.append(f"{a} ({tools.owner_name(a)}) i {b} ({tools.owner_name(b)}) komunikowały się bezpośrednio: {link['count']} wiadomości o tej samej treści "
                      f"wysłanych w jednym i odebranych w drugim, {link['calls']} połączeń w rejestrze {a}.")
-        lines += [f"- {tools.timeframe.text(example['time_utc'])}, z telefonu {example['from']}: „{example['text']}”" for example in link["examples"][:3]]
+        lines += [f"- {example['time']}, z telefonu {example['from']}: „{example['text']}”" for example in link["examples"][:3]]
     shared = [node for node in network["nodes"] if node.get("shared")]
     lines.append("Wspólne kontakty z wymianą wiadomości lub połączeń: " + ("; ".join(f"{node['label']} ({node['key']})" for node in shared) or "brak"))
     if not network["direct"]:
@@ -53,11 +54,34 @@ def person(entry, tools):
     return "\n".join(lines)
 
 
+def searches(question, tools):
+    codes, persons, parts = tools.codes_in(question), people.mentioned(question, tools.phones, tools.owner_list()), []
+    for phone in tools.phones:
+        if codes and not codes & tools.codes_in(phone["name"]):
+            continue
+        if persons and not any(entry["keys"] & set(tools.owner_of(phone["name"])["numbers"]) for entry in persons):
+            continue
+        rows = [("przeglądarka", row["time_utc"], row["fraza"]) for row in records.read(phone["db_path"], "przegladanie", "rodzaj = 'wyszukiwanie' AND fraza IS NOT NULL")]
+        rows += [("Mapy", row["time_utc"], row["nazwa"]) for row in records.read(phone["db_path"], "miejsca", "zrodlo LIKE '%search history%' AND nazwa IS NOT NULL")]
+        found = {}
+        for source, time_utc, phrase in sorted(rows, key=lambda row: row[1] or ""):
+            if tools.timeframe.contains(time_utc):
+                found.setdefault((source, phrase), []).append(time_utc)
+        lines = [f"{phone['name']} ({tools.owner_name(phone['name'])}) – wyszukiwane frazy: {len(found)}"]
+        lines += [f"- {tools.timeframe.text(times[0])} ({source}): „{phrase}”" + (f" – {len(times)} razy" if len(times) > 1 else "") for (source, phrase), times in found.items()]
+        parts.append("\n".join(lines))
+    return "\n\n".join(parts) or None
+
+
 def answer(question, tools):
     plain = analysis.strip_pl(question).strip()
     end = "\n\n" + talks.BY_CODE.format(zone=tools.timeframe.zone)
     if len(tools.phones) > 1 and LINKS.search(plain):
         return links(tools) + end
+    if SEARCHES.search(plain):
+        found = searches(question, tools)
+        if found:
+            return found + end
     if PERSON.search(plain):
         found = people.mentioned(question, tools.phones, tools.owner_list())
         if found:

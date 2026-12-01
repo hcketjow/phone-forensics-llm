@@ -32,6 +32,7 @@ from file_artifacts import (
     maps_storage_points, mtk_last_fix, service_start_times, video_gps,
 )
 from contact_names import assign_contact_names
+from file_times import correct_file_times
 from geo import plausible_point, zone_reference
 from timeutil import to_utc, webkit_to_utc
 from transcription import run as transcribe
@@ -350,6 +351,7 @@ class Merger:
                                   ("Google Maps caches", self.merge_maps_locations),
                                   ("Google Maps route requests", self.merge_maps_routes),
                                   ("Photos and voices", self.merge_photos_and_voices),
+                                  ("File times", self.correct_times),
                                   ("GPS in photos, videos and MediaStore", self.merge_media_gps),
                                   ("GPS HAL last known fix", self.merge_gps_hal_fix),
                                   ("Device state (boots, network)", self.merge_device_state),
@@ -717,7 +719,7 @@ class Merger:
         photos = self.db.execute("SELECT taken_utc, file_time_utc, app, name, latitude, longitude, artifact "
                                  "FROM photos WHERE has_gps = 1").fetchall()
         for taken, file_time, app, name, latitude, longitude, artifact in photos:
-            self.db.execute(insert, (self.local_to_utc(taken) if taken else file_time, latitude, longitude, app,
+            self.db.execute(insert, (taken or file_time, latitude, longitude, app,
                                      "EXIF DateTimeOriginal" if taken else "file modified", taken or file_time,
                                      artifact, name, "Photo EXIF GPS"))
         videos = 0
@@ -834,11 +836,15 @@ class Merger:
             else:
                 latitude, longitude, taken = exif_gps(path) if source_app.startswith("Camera") else (None, None, None)
                 self.db.execute("INSERT INTO photos VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
-                    file_mtime_utc(path), taken, source_app, name, path, size, latitude, longitude, int(latitude is not None),
+                    file_mtime_utc(path), self.local_to_utc(taken) if taken else None, source_app, name, path, size, latitude, longitude, int(latitude is not None),
                     exported, "file:" + path))
             counts["voices" if is_voice else "photos"] += 1
         for label, count in counts.items():
             print(f"  {label:45} {count}")
+
+    def correct_times(self):
+        corrected = correct_file_times(self.db)
+        print(f"  {'file times shifted by the archive, corrected':45} {corrected}")
 
     def finalize_locations(self):
         rows = self.db.execute("SELECT rowid, source, time_column FROM locations").fetchall()

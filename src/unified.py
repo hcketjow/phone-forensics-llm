@@ -197,16 +197,16 @@ def derived(db, domain, lids):
     return found
 
 
-def mark_duplicates(records, same, window):
+def mark_duplicates(records, same, window, snippet=None):
     trusted = [(number, record["values"], seconds(record["values"].get("time_utc"))) for number, record in enumerate(records, 1)
                if "adapter" in record["methods"]]
     kept = []
-    for number, record in enumerate(records, 1):
-        if "adapter" in record["methods"]:
-            continue
+    agent_only = [(number, record) for number, record in enumerate(records, 1) if "adapter" not in record["methods"]]
+    for number, record in sorted(agent_only, key=lambda entry: not filled(entry[1]["values"].get("kierunek"))):
         values, moment = record["values"], seconds(record["values"].get("time_utc"))
         original = next((other for other, other_values, other_moment in trusted + kept
-                         if same(values, other_values) and (moment is None or other_moment is None or abs(moment - other_moment) <= window)), None)
+                         if same(values, other_values) and (moment is None or other_moment is None or abs(moment - other_moment) <= window
+                              or snippet and snippet(values, other_values))), None)
         if original:
             values["duplikat_id"] = original
         else:
@@ -219,6 +219,16 @@ def same_message(first, second):
         short, long = sorted((text_a, text_b), key=len)
         return short == long or len(short) >= 20 and long.startswith(short)
     return not text_a and filled(first.get("zalacznik")) and os.path.basename(str(first["zalacznik"])) == os.path.basename(str(second.get("zalacznik") or ""))
+
+
+def thread_snippet(lids):
+    def same_thread(values, other):
+        if filled(values.get("kierunek")):
+            return False
+        own, known = number_key(values.get("kontakt"), lids), number_key(other.get("kontakt"), lids)
+        return own == known if own else len(plain(values.get("tresc"))) >= 20
+
+    return same_thread
 
 
 def control(db, domain):
@@ -271,7 +281,7 @@ def build(database_path):
                 records, origins = load(db, domain)
                 records += derived(db, domain, lids)
                 if domain == "wiadomosci":
-                    mark_duplicates(records, same_message, 300)
+                    mark_duplicates(records, same_message, 300, thread_snippet(lids))
                 elif domain == "polaczenia":
                     mark_duplicates(records, lambda first, second: bool(number_key(first.get("numer"), lids))
                                     and number_key(first.get("numer"), lids) == number_key(second.get("numer"), lids), 90)

@@ -18,6 +18,7 @@ twój moja mój przez oraz lub aby konto koncie numer usługa usluga masz ma są
 FOREIGN = set("""the a an and is are was were you your i'm im i it to of in on at for with my me we he she they this that what how do does did have has not
 no yes yeah ok so but if when where why who can will would could should like just really good morning night hi hello thanks please from about""".split())
 META = re.compile(r"(?i)oto (przet[lł]umaczon|t[lł]umaczenie)|przet[lł]umacz|t[lł]umaczeni[ae]\b|rozumiem, [zż]e chcesz|dostarczeni|zgodnie z instrukcj|usuwam|zauwa[zż]am")
+PLACEHOLDER = re.compile(r"<[^<>]{1,40}>|\[[A-ZĄĆĘŁŃÓŚŹŻ_ ]{3,}\]|\{[^{}]{1,40}\}")
 URL = re.compile(r"(?:https?://|www\.)\S+")
 MIN_MEANING = 0.5
 
@@ -36,6 +37,8 @@ def suspicious(original, translated):
         return "za długi"
     if META.search(translated) and not META.search(original):
         return "komentarz zamiast przekładu"
+    if set(PLACEHOLDER.findall(translated)) - set(PLACEHOLDER.findall(original)):
+        return "wstawiony znacznik"
     return None
 
 
@@ -74,12 +77,13 @@ class TlumaczLLM:
     def max_tokens(text: str) -> int:
         return max(256, len(text))
 
-    def tlumacz(self, text: str) -> str:
+    def tlumacz(self, text: str, strict: bool = False) -> str:
         prompt = (
             "Przetlumacz ponizszy tekst na jezyk polski. "
             "Zachowaj znaczenie, nazwy wlasne i ton. "
             "Nie dodawaj komentarzy ani objaśnień. "
-            "W odpowiedzi podaj tylko gotowe tlumaczenie.\n\n"
+            "W odpowiedzi podaj tylko gotowe tlumaczenie."
+            + (" Przetlumacz kazde slowo zwyklym polskim slowem; nie wstawiaj znacznikow ani nawiasow.\n\n" if strict else "\n\n") +
             f"{text}"
         )
         last_error = None
@@ -91,7 +95,7 @@ class TlumaczLLM:
                         "model": self.model_name,
                         "messages": [{"role": "user", "content": prompt}],
                         "stream": False,
-                        "options": {"temperature": 0.1 if attempt == 1 else 0.3, "num_ctx": request_ctx(OLLAMA_NUM_CTX),
+                        "options": {"temperature": 0.1 if attempt == 1 and not strict else 0.3, "num_ctx": request_ctx(OLLAMA_NUM_CTX),
                                     "num_predict": self.max_tokens(text), "repeat_penalty": 1.1,
                                     **({"num_gpu": self.num_gpu} if self.num_gpu is not None else {})},
                     },
@@ -136,8 +140,8 @@ def translate_table(database_connection, translator, table, text_column):
                 counts[f"odrzucony dawny przekład: {why}"] += 1
                 translated = None
             if status is None and not translated:
-                for _ in range(2):
-                    candidate = translator.tlumacz(text)
+                for strict in (False, True, True):
+                    candidate = translator.tlumacz(text, strict)
                     why = checked(text, candidate, translator.endpoint)
                     if why is None:
                         translated = candidate

@@ -140,7 +140,8 @@ def unknown_names(question, tools):
     known = people.known_people(tools.phones, tools.owner_list())
     parts = [part for names in known.values() for name in names for part in people.NAME_WORD.findall(name)]
     words = re.findall(r"(?<!^)(?<![.?!] )\b[A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]{2,}", question.strip())
-    return [word for word in words if analysis.strip_pl(word) not in NOT_NAMES and not any(people.same_name(word, part) for part in parts)]
+    words += [word for word in people.NAME_WORD.findall(question) if people.RELATION.match(analysis.strip_pl(word)) or any(kin.match(analysis.strip_pl(word)) for kin in people.KIN)]
+    return [word for word in dict.fromkeys(words) if analysis.strip_pl(word) not in NOT_NAMES and not any(people.same_name(word, part) for part in parts)]
 
 
 def answer(question, tools, ask_model, emit):

@@ -57,6 +57,8 @@ def main():
                         help="pomija agentów LLM przeszukujących dane telefonu")
     parser.add_argument("--agents", default=",".join(DOMAINS),
                         help="agenci LLM do uruchomienia, oddzieleni przecinkami")
+    parser.add_argument("--no-memory", action="store_true",
+                        help="agenci oceniają wszystko od nowa, bez pamięci decyzji z wcześniejszych telefonów")
     parser.add_argument("--num-gpu", default=str(OLLAMA_NUM_GPU),
                         help="warstwy modelu Ollamy na GPU (domyślnie %(default)s = wszystkie; 'auto' = Ollama "
                              "decyduje) – dla tłumaczenia i agentów")
@@ -118,7 +120,7 @@ def main():
     if not args.skip_agents:
         print("\n[5/5] Agenci LLM (wyszukiwanie danych i odrzucanie szumu)")
         run_agents(database_path, [name.strip() for name in args.agents.split(",") if name.strip()],
-                   args.model, args.ollama, num_gpu=num_gpu, workers=args.workers)
+                   args.model, args.ollama, num_gpu=num_gpu, workers=args.workers, use_memory=not args.no_memory)
 
     print("\nWspólne tabele danych (adaptery, dekodery, agenci, media)")
     build_or_warn(database_path)
