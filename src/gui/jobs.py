@@ -16,14 +16,9 @@ EXTRACTIONS_DIR = os.path.join(PROJECT_DIR, "data", "extractions")
 LOG_DIR = os.path.join(store.APP_DIR, "logs")
 PIPELINE = os.path.join(PROJECT_DIR, "src", "pipeline.py")
 RESULT_LINE = re.compile(r"Wynik SQLite:\s*(.+data\.db)\s*$")
-STAGE_LINE = re.compile(r"^\[(\d)/5\]\s*(.+)")
+STAGE_LINE = re.compile(r"^\[(\d)/4\]\s*(.+)")
 PROGRESS_LINE = re.compile(r"\[postęp\] (.+?) (\d+)/(\d+)")
-SELECTION_LINE = re.compile(r"selekcja (\d+)/(\d+):")
-ANALYSIS_LINE = re.compile(r"^\s+\[(\d+)/(\d+)\] ")
-VERIFY_LINE = re.compile(r"^\s+weryfikacja (\w+): \d+ tabel")
-TEXT_BATCH_LINE = re.compile(r"teksty, partia (\d+)")
-STAGES = {1: (3, 15, "Ekstrakcja danych"), 2: (15, 32, "Zdjęcia i OCR"), 3: (32, 38, "Nagrania (Whisper)"),
-          4: (38, 45, "Tłumaczenie (Bielik)"), 5: (45, 100, "Agenci (Bielik)")}
+STAGES = {1: (3, 35, "Ekstrakcja danych"), 2: (35, 65, "Zdjęcia i OCR"), 3: (65, 80, "Nagrania (Whisper)"), 4: (80, 97, "Tłumaczenie (Bielik)")}
 STARTABLE = ("dodany", "błąd", "przerwane")
 ARCHIVES = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz")
 
@@ -67,7 +62,7 @@ def detected_extractions():
             continue
         for name in sorted(os.listdir(base)):
             path = os.path.join(base, name)
-            if name in ("results", "app", "extractions") or not os.path.isdir(path):
+            if name in ("results", "app", "extractions", "aleapp") or not os.path.isdir(path):
                 continue
             root = find_extraction_root(path)
             if root != path or looks_like_android_root(path):
@@ -107,7 +102,6 @@ def phone_name(path):
 class Progress:
     def __init__(self, phone_id):
         self.phone_id, self.percent, self.label, self.saved_at, self.stage = phone_id, 0.0, "start", 0.0, 0
-        self.verified, self.text_batches = 0, 0
 
     def span(self, start, end, done, total):
         return start + (end - start) * min(1.0, done / max(1, total))
@@ -117,35 +111,17 @@ class Progress:
             self.stage = int(match.group(1))
             start, _, name = STAGES.get(self.stage, (self.percent, 0, match.group(2).strip()))
             return self.set(start, name)
-        if self.stage == 5:
-            if "profil treści" in line:
-                return self.set(46, "Agenci: profil treści tabel")
-            if match := SELECTION_LINE.search(line):
-                done, total = int(match.group(1)), int(match.group(2))
-                return self.set(self.span(46, 60, done, total), f"Agenci: selekcja tabel {done}/{total}")
-            if match := ANALYSIS_LINE.match(line):
-                done, total = int(match.group(1)), int(match.group(2))
-                return self.set(self.span(60, 90, done, total), f"Agenci: analiza tabel {done}/{total}")
-            if "Weryfikacja zapisanych tabel" in line:
-                return self.set(90, "Agenci: weryfikacja szumu")
-            if match := VERIFY_LINE.match(line):
-                self.verified += 1
-                return self.set(self.span(90, 95, self.verified, 8), f"Agenci: weryfikacja – {match.group(1)}")
-            if match := TEXT_BATCH_LINE.search(line):
-                self.text_batches += 1
-                return self.set(min(97.5, 95 + self.text_batches * 0.1), f"Agenci: wzmianki w tekstach, partia {match.group(1)}")
-            if "Łączenie znalezisk" in line:
-                return self.set(98, "Łączenie znalezisk i indeks")
-            if "Pokrycie względem" in line:
-                return self.set(99, "Raport pokrycia")
-            return None
+        if line.startswith("ALEAPP"):
+            return self.set(20, "Ekstrakcja: ALEAPP")
+        if line.startswith("Wspólne tabele"):
+            return self.set(97, "Budowanie wspólnych tabel")
         if match := PROGRESS_LINE.search(line):
             start, end, name = STAGES.get(self.stage, (self.percent, self.percent, ""))
             what, done, total = match.group(1), int(match.group(2)), int(match.group(3))
             if self.stage == 2 and what == "OCR":
-                return self.set(self.span(28, end, done, total), f"OCR – tekst na obrazach {done}/{total}")
+                return self.set(self.span(58, end, done, total), f"OCR – tekst na obrazach {done}/{total}")
             if self.stage == 2:
-                end = 28
+                end = 58
             return self.set(self.span(start, end, done, total), f"{name}: {what} {done}/{total}")
         return None
 

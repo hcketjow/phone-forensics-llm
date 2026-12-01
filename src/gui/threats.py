@@ -59,6 +59,8 @@ def records(tools):
 
 
 def role(person, question):
+    if re.search(r"\bkto\b", analysis.strip_pl(question)) and person["role"] not in ("od", "przez"):
+        return "receiver"
     written = question[person["start"]:person["end"]].split()[0]
     nominative = any(analysis.strip_pl(written) == analysis.strip_pl(part) for part in people.NAME_WORD.findall(person["name"]))
     return "sender" if nominative or re.match(r"(?i)w[lł]a[sś]ciciel(ka)?$", written) or person["role"] in ("od", "przez") else "receiver"

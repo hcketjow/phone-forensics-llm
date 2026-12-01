@@ -4,7 +4,7 @@ from datetime import date
 
 import requests
 
-from gui import analysis, clusters, facts, owners, periods, pictures, places, quotes, rag, records, talks, threats
+from gui import analysis, clusters, facts, owners, periods, pictures, places, quotes, rag, records, spelling, talks, threats, traces
 from gui.timeframe import Timeframe, detect_hours, phone_zone
 from ollama_env import estimate_tokens, was_truncated
 
@@ -67,6 +67,12 @@ def ask(endpoint, model, prompt, options, schema=None):
 
 
 def answer(case, question, history, rules, endpoint, model, options, emit, period=None, auto_period=True):
+    question, changes = spelling.corrected(question)
+    text = reply(case, question, history, rules, endpoint, model, options, emit, period, auto_period)
+    return text + (f"\n\nLiterówki odczytano: {', '.join(changes)}." if changes else "")
+
+
+def reply(case, question, history, rules, endpoint, model, options, emit, period=None, auto_period=True):
     tools = CaseTools(case, endpoint)
     if not tools.phones:
         hint = f" Telefony bez wspólnych tabel: {', '.join(tools.missing)} – uruchom: python src/unified.py data.db" if tools.missing else ""
@@ -76,16 +82,19 @@ def answer(case, question, history, rules, endpoint, model, options, emit, perio
     detected = periods.detect(question, int((tools.last or "2026")[:4]), margin_days=0) if auto_period else None
     tools.timeframe.period = period or detected
     tools.timeframe.hours = detect_hours(question)
-    if owners.is_owner_question(question, history):
-        return owners.answer(question, tools.phones)
 
     def ask_model(prompt, schema=None):
         return ask(endpoint, model, prompt, options, schema)
 
-    by_code = (quotes.answer(question, tools) or threats.answer(question, tools, ask_model, emit) or pictures.answer(question, tools)
-               or facts.answer(question, tools) or places.answer(question, tools) or talks.answer(question, tools, ask_model, emit))
-    if by_code:
-        return by_code
+    emit(status="Szukam w danych…")
+    found = (owners.is_owner_question(question, history) and owners.answer(question, tools.phones) or quotes.answer(question, tools) or traces.answer(question, tools)
+             or threats.answer(question, tools, ask_model, emit) or pictures.answer(question, tools) or facts.answer(question, tools)
+             or places.answer(question, tools) or talks.answer(question, tools, ask_model, emit))
     dialog = "\n".join(f"{'Śledczy' if message['role'] == 'user' else 'Asystent'}: {analysis.clip(message['content'], 300)}"
                        for message in history[-2:])
-    return rag.answer(question, tools, case_header(case, tools), rules, dialog, ask_model, emit)
+    header = case_header(case, tools)
+    if found and found.startswith("Streszczenie ("):
+        return found
+    if found:
+        return rag.answer_found(question, found, tools, header, rules, dialog, ask_model, emit)
+    return rag.answer(question, tools, header, rules, dialog, ask_model, emit)

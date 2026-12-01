@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from adapters import BIELIK_MODEL, OLLAMA_NUM_GPU, PROJECT_DIR
-from gui import clusters, embeddings, jobs, records, store, tabs, tools, topics
+from gui import clusters, embeddings, jobs, owners, records, store, tabs, tools, topics
 from ollama_env import estimate_tokens, request_ctx
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -275,6 +275,11 @@ class Handler(BaseHTTPRequestHandler):
     def phone_images(self, query, phone_id):
         self.send_json(tabs.images(ready_db(phone_or_404(phone_id))))
 
+    def phone_traces(self, query, phone_id):
+        phone = phone_or_404(phone_id)
+        db_path = ready_db(phone)
+        self.send_json(tabs.traces(db_path, owners.owners([phone])[0]["name"] or "właściciel telefonu"))
+
     def phone_clusters(self, query, phone_id):
         self.send_json(clusters.location_clusters(ready_db(phone_or_404(phone_id))))
 
@@ -407,6 +412,7 @@ ROUTES = [
     (rf"/api/phones/{ID_PATTERN}/images", "GET", Handler.phone_images),
     (rf"/api/phones/{ID_PATTERN}/file", "GET", Handler.phone_file),
     (rf"/api/phones/{ID_PATTERN}/clusters", "GET", Handler.phone_clusters),
+    (rf"/api/phones/{ID_PATTERN}/traces", "GET", Handler.phone_traces),
     (rf"/api/phones/{ID_PATTERN}/topics", "GET", Handler.phone_topics),
     (rf"/api/phones/{ID_PATTERN}/topics/refresh", "POST", Handler.phone_topics_refresh),
     (rf"/api/cases/{ID_PATTERN}/network", "GET", Handler.case_network),

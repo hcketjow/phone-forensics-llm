@@ -121,6 +121,23 @@ def images(db_path):
     return local_times(db_path, sorted(found, key=lambda row: row["time_utc"] or ""))
 
 
+def traces(db_path, owner):
+    found = []
+    for row in records.read(db_path, "schowek"):
+        found.append({"time_utc": row["time_utc"], "kind": "schowek", "who": None, "text": row["tresc"] or f"[{row['rodzaj'] or 'bez tekstu'}]", "source": row["pakiet"]})
+    for row in records.read(db_path, "zmiany"):
+        found.append({"time_utc": row["time_utc"], "kind": f"{row['zdarzenie']} wiadomości", "who": owner if row["kierunek"] == "sent" else row["nazwa_kontaktu"] or row["kontakt"],
+                      "text": row["tresc"] or "[treść usunięta]", "source": "WhatsApp"})
+    for row in records.read(db_path, "reakcje"):
+        found.append({"time_utc": row["time_utc"], "kind": "reakcja", "who": owner if row["kierunek"] == "sent" else row["nazwa_kontaktu"] or row["kontakt"],
+                      "text": f"{row['reakcja'] or 'cofnięta'} na: {row['tresc'] or ''}", "source": "WhatsApp"})
+    for row in records.read(db_path, "poczta"):
+        found.append({"time_utc": row["time_utc"], "kind": "poczta", "who": row["nadawca"], "text": f"{row['temat'] or ''} – {analysis.clip(row['tresc'], 300)}", "source": f"Gmail, {row['konto']}"})
+    for row in records.read(db_path, "przegladanie", "rodzaj = 'wyszukiwanie' AND fraza IS NOT NULL"):
+        found.append({"time_utc": row["time_utc"], "kind": "wyszukiwanie", "who": None, "text": row["fraza"], "source": row["aplikacja"]})
+    return local_times(db_path, sorted(found, key=lambda row: row["time_utc"] or "", reverse=True))
+
+
 def listed_file(db_path, path):
     quoted = json.dumps(path, ensure_ascii=False)
     with analysis.open_ro(db_path) as db:

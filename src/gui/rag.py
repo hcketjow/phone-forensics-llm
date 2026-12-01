@@ -1,24 +1,35 @@
+import json
 import os
 import re
 import sqlite3
 import threading
+from datetime import datetime
 
 import numpy
 
 from agent_fields import normalized
-from gui import analysis, embeddings, people, pictures, places, records, talks, threats
+from agents import token_batches
+from gui import analysis, embeddings, people, pictures, places, records, talks, threats, traces
 from ollama_env import estimate_tokens
 
 CHUNK_MESSAGES, CHUNK_OVERLAP, CHUNK_GAP_S = 8, 2, 6 * 3600
 TOP_EACH, FUSION, PERSON_BONUS = 40, 60, 0.012
 EVIDENCE_TOKENS, MIN_IMAGE_PX, MAX_SENTENCES = 3600, 200, 6
-MIN_SIMILARITY, MIN_QUOTE, MIN_SUPPORT = 0.42, 6, 0.45
+MIN_SIMILARITY, MIN_QUOTE, MIN_SUPPORT, MIN_PREFIX = 0.42, 6, 0.45, 40
 USER_IMAGES = re.compile(r"/(?:media|storage/emulated)/\d+/(?!Android/(?:data|obb)/)|/Photos/(?!other/)[^/]+/|/app_parts/|/com\.whatsapp/files/(?:\.Shared/|me\.jpg)|/org\.telegram[^/]*/")
 NOT_PHOTOS = re.compile(r"(?i)sticker|/\.thumbnails/")
 INFERENCE_CLAUSE = re.compile(r"(?i),?\s*co\s+(?:potwierdza|wskazuje|sugeruje|oznacza|świadczy)[^.]*")
 INFERENCE = re.compile(r"mozna (?:stwierdzic|wnioskowac|uznac|przypuszczac)|na podstawie|swiadcz\w*|suger\w*|prawdopodobnie|zapewne|wskazuj\w*|potwierdz\w*|moze byc|moga byc|byc moze|wszystkie \w+ sa\b|wynika z")
-DETAIL = re.compile(r"\w+\.(?:jpe?g|png|webp|opus|mp4|pdf)\b|\b\d{7,}\b|\b\d{1,2}:\d{2}\b")
+DETAIL = re.compile(r"\w+\.(?:jpe?g|png|webp|opus|mp4|pdf)\b|\b\d{7,}\b|\b\d{1,2}:\d{2}\b|\b\d{4}-\d{2}-\d{2}\b")
+WEEKDAYS = (("poniedzial", "monday"), ("wtor", "tuesday"), ("srod", "wednesday"), ("czwart", "thursday"), ("piat", "friday"), ("sobot", "saturday"), ("niedziel", "sunday"))
 PROPER_NAME = re.compile(r"(?<![.!?:„\"'(] )(?<!^)\b[A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]{3,}")
+NUMBER = re.compile(r"\d+")
+FOOTER = re.compile(r"Odpowiedź złożona przez kod|^Relację poznasz pytaniem|^Godziny w czasie telefonu")
+MAX_PART_ITEMS, MAX_FOUND_PARTS, MAX_MISSED = 60, 4, 12
+FOUND_RULES = ("Poniższe wpisy wyszukano w bazie dokładnie dla tego pytania i są kompletne. Odpowiedz na pytanie, korzystając z nich: pierwsze zdanie odpowiada wprost, "
+               "kolejne podają najważniejsze szczegóły. Liczby podane we wpisach są policzone z całej bazy – przepisuj je, nie licz samodzielnie. "
+               "Jeśli pytanie prosi o listę osób, numerów albo zdarzeń, napisz osobne zdanie o każdym. Do 10 zdań. Każde zdanie jest pełne i samodzielne: zawiera imię lub numer osoby i nie zapowiada listy. Wiadomość to nie połączenie – nie zamieniaj ich. Tekst ze schowka nazywaj tekstem ze schowka, nie wiadomością. Nie pisz o wpisach usługowych, jeśli pytanie dotyczy osób. "
+               "Jeśli wpisy mówią, że czegoś jest 0 albo brak, napisz to wprost.")
 SIDES = re.compile(r"(?:Połączenie )?(?:[\d-]{10} [\d:]{8}|bez czasu): ([^:„]+?) → ([^:„]+?): ")
 RECEIVING = re.compile(r"\b(?:dosta[lw]|otrzym|odebra|odbier|zosta[lw])\w*")
 DEVICE_EVENTS = "rodzaj IS NULL AND (zdarzenie LIKE 'phone started%' OR zdarzenie LIKE 'SIM%' OR zdarzenie LIKE 'device s%' OR zdarzenie LIKE '%airplane%')"
@@ -77,6 +88,8 @@ def other_documents(tools):
         if item["kind"] == "nagranie" or threats.readable(item["text"]):
             yield item["kind"], [entry(f"{frame.text(item['time_utc'])}: {item['kind']} {item['who']} [{item['phone']}], autor nieustalony: „{item['text']}”",
                                        item["time_utc"], (), item["translated_text"] if trusted(item["text"], item.get("translated_text")) else None)]
+    for label, text, time_utc, keys in traces.documents(tools):
+        yield label, [entry(text, time_utc, keys)]
     for phone in tools.phones:
         owner, keys = tools.owner_name(phone["name"]), tuple(tools.owner_of(phone["name"])["numbers"])
         for image in records.images(phone["db_path"]):
@@ -212,7 +225,8 @@ def evidence(documents, frame, budget):
 
 def quoted(quote, item):
     wanted = normalized(re.sub(r"[„”\"'…]", "", quote or ""))
-    return len(wanted) >= MIN_QUOTE and any(wanted in normalized(re.sub(r"[„”\"'…]", "", text or "")) for text in (item["text"], item["translated"]))
+    wanted = wanted[:max(MIN_PREFIX, len(wanted) * 2 // 3)] if len(wanted) > MIN_PREFIX else wanted
+    return len(wanted) >= MIN_QUOTE and any(wanted in normalized(re.sub(r"[„”\"'…]", "", text or "")) for text in (item["text"], item["translated"], item.get("shown")))
 
 
 def without_inference(text, item):
@@ -235,6 +249,10 @@ def names_present(text, item, tools, known):
 def details_present(text, item, tools):
     source = f"{item['text']} {item['translated'] or ''}".lower()
     plain = analysis.strip_pl(source) + " " + analysis.strip_pl(" ".join(tools.owner_name(phone["name"]) for phone in tools.phones))
+    moment, spoken = item.get("moment") or tools.timeframe.local(item["time_utc"]), analysis.strip_pl(text)
+    for number, (polish, english) in enumerate(WEEKDAYS):
+        if re.search(rf"\b{polish}\w*", spoken) and not re.search(rf"\b(?:{polish}|{english})", plain) and not (moment and moment.weekday() == number):
+            return False
     return all(detail.lower() in source for detail in DETAIL.findall(text)) and all(
         analysis.strip_pl(name)[:4] in plain for name in PROPER_NAME.findall(text))
 
@@ -252,6 +270,127 @@ def author_matches(text, item, known):
     return any(people.same_name(part, name) for part in subject for name in sender) or not any(people.same_name(part, name) for part in subject for name in receiver)
 
 
+def reason_to_reject(text, item, tools, known, scope):
+    heading = item.get("heading")
+    wide = {**item, "text": f"{item['text']} {scope}"} if heading and scope else item
+    if not names_present(text, wide, tools, known):
+        return "wymienia osobę, której nie ma w tym wpisie"
+    if not details_present(text, wide, tools):
+        return "podaje godzinę, datę, dzień, numer lub nazwę, których nie ma w tym wpisie; jedno zdanie może dotyczyć tylko jednego wpisu"
+    if not author_matches(text, item, known):
+        return "myli nadawcę z odbiorcą"
+    if scope is not None and not set(NUMBER.findall(text)) <= set(NUMBER.findall(f"{item['text']} {scope if heading else ''}")):
+        return "podaje liczbę, której nie ma w tym wpisie"
+    return None
+
+
+def checked(result, numbered, tools, scope=None):
+    kept, rejected, known = [], [], people.known_people(tools.phones, tools.owner_list())
+    for sentence in result.get("zdania", []):
+        item = numbered.get(sentence.get("zrodlo"))
+        if item is None or not quoted(sentence.get("cytat"), item):
+            item = next((other for other in numbered.values() if quoted(sentence.get("cytat"), other)), None)
+        written_text = re.sub(r"^\d+[.)]\s+|\s*\(źródł[oa]:?[^)]*\)", "", sentence["tekst"]).strip()
+        if written_text.endswith(":"):
+            continue
+        if item is None:
+            rejected.append((written_text, None, "cytatu nie ma we wpisach"))
+            continue
+        text = without_inference(written_text, item)
+        reason = reason_to_reject(text, item, tools, known, scope) if text else "zawiera przypuszczenie lub wniosek"
+        if reason:
+            rejected.append((written_text, item, reason))
+        else:
+            kept.append((text, item))
+    if kept and embeddings.available(tools.endpoint):
+        left = embeddings.embed_texts([text for text, _ in kept], tools.endpoint)
+        right = embeddings.embed_texts([item["text"].split(": ", 1)[-1] + (f" {item['translated']}" if item["translated"] else "") for _, item in kept], tools.endpoint)
+        scores = (left * right).sum(axis=1)
+        rejected += [(text, item, "znaczy coś innego niż wpis") for (text, item), score in zip(kept, scores) if score < MIN_SUPPORT and not item.get("heading")]
+        kept = [pair for pair, score in zip(kept, scores) if score >= MIN_SUPPORT or pair[1].get("heading")]
+    return list({normalized(text): (text, item) for text, item in reversed(kept)}.values())[::-1], rejected
+
+
+def written(kept, dropped):
+    sources = list(dict.fromkeys(item["text"] for _, item in kept))
+    body = "\n".join(f"- {re.sub(r'^[^„\"]{0,60}→[^„\"]{0,40}: ?', '', text)} [#{sources.index(item['text']) + 1}]" for text, item in kept)
+    listing = "\n".join(f"#{number} {source}" for number, source in enumerate(sources, 1))
+    return f"{body}\n\nŹródła (dosłownie z bazy):\n{listing}" + (f"\n\nUsunięto {dropped} zdań bez pokrycia w danych." if dropped else "")
+
+
+def spoken(text):
+    match = SIDES.match(text)
+    return f"{text[:match.start(1)]}nadawca (autor): {match[1]}; odbiorca: {match[2]}; treść: {text[match.end():]}" if match else text
+
+
+def found_items(found, tools):
+    items, phone, group = [], "", ""
+    for raw in found.split("\n"):
+        line = raw.strip()
+        if not line or FOOTER.search(line):
+            continue
+        if not line.startswith("- "):
+            named = next((entry["name"] for entry in tools.phones if entry["name"] in line), None)
+            phone, group = (named, "") if named and len(line) < 120 else (phone, line if len(line) < 100 else group)
+            items.append({**entry(line), "heading": True, "shown": line, "extra": line.startswith("ODRZUCONE")})
+            continue
+        text = line[2:]
+        where = "; ".join(part for part in (group, phone if phone not in text and phone not in group else "") if part)
+        moment = re.match(r"(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})", text)
+        items.append({**entry(f"{text} [{where}]" if where else text), "heading": False, "shown": spoken(text) + (f" [{where}]" if where else ""),
+                      "extra": group.startswith("ODRZUCONE"),
+                      "moment": datetime.strptime(" ".join(moment.groups()), "%Y-%m-%d %H:%M") if moment else None})
+    return items
+
+
+def limited(number):
+    schema = json.loads(json.dumps(SCHEMA))
+    schema["properties"]["zdania"].update(minItems=1, maxItems=number)
+    return schema
+
+
+def ask_checked(prompt, numbered, tools, scope, ask_model, emit):
+    kept, rejected = checked(ask_model(prompt, limited(min(10, len(numbered) + 1))), numbered, tools, scope)
+    if rejected:
+        emit(status=f"Bielik poprawia {len(rejected)} zdań…")
+        positions = {id(item): index for index, item in numbered.items()}
+        wrong = "\n".join(f"- „{text}” – błąd: {reason}" + (f". Wpis [{positions[id(item)]}]: {item['shown']}" if item else "") for text, item, reason in rejected)
+        done = {id(item) for _, item in kept}
+        fixed, still = checked(ask_model(f"{prompt}\n\nTWOJE POPRZEDNIE ZDANIA Z BŁĘDAMI:\n{wrong}\n\nNapisz poprawione wersje tylko tych zdań, każde do jednego wpisu, zgodnie z jego treścią.",
+                                         limited(min(5, len(rejected)))), numbered, tools, scope)
+        kept, rejected = kept + [(text, item) for text, item in fixed if id(item) not in done], still
+    return kept, rejected
+
+
+def answer_found(question, found, tools, header, rules, dialog, ask_model, emit):
+    items = found_items(found, tools)
+    sent = [item for item in items if not item["extra"]]
+    scope = question
+    parts = token_batches(sent, lambda item: item["shown"], MAX_PART_ITEMS, EVIDENCE_TOKENS) or [sent]
+    kept, rejected = [], []
+    for number, part in enumerate(parts[:MAX_FOUND_PARTS], 1):
+        emit(status=f"Znaleziono {len(items)} wpisów – Bielik pisze odpowiedź" + (f" ({number}/{min(len(parts), MAX_FOUND_PARTS)})…" if len(parts) > 1 else "…"))
+        numbered = dict(enumerate(part, 1))
+        prompt = (f"{rules}\n\n{FOUND_RULES}\n\n{header}\n\n" + (f"DOTYCHCZASOWA ROZMOWA:\n{dialog}\n\n" if dialog else "")
+                  + "WPISY ZNALEZIONE W BAZIE DLA TEGO PYTANIA (numer w nawiasie to źródło):\n" + "\n".join(f"[{index}] {item['shown']}" for index, item in numbered.items())
+                  + f"\n\nPYTANIE: {question}")
+        new, lost = ask_checked(prompt, numbered, tools, scope, ask_model, emit)
+        kept += new
+        rejected += lost
+    kept = list({normalized(text): (text, item) for text, item in reversed(kept)}.values())[::-1]
+    used = {id(item) for _, item in kept}
+    entries = [item for item in sent if not item["heading"]]
+    missed = [item for item in entries if id(item) not in used]
+    body = written(kept, len(rejected)) if kept else ("Bielik nie napisał zdania zgodnego z danymi. Wpisy z bazy:\n" + "\n".join(f"- {item['text']}" for item in (entries or sent)[:8]))
+    if kept and missed:
+        shown = missed[:MAX_MISSED]
+        body += (f"\n\nZnalezione, nieopisane przez Bielika ({len(missed)} z {len(entries)}):\n" + "\n".join(f"- {item['text']}" for item in shown)
+                 + ("\nPozostałe są na liście znalezionych wpisów." if len(missed) > len(shown) else ""))
+    unread = f" Bielik przeczytał pierwsze {sum(len(part) for part in parts[:MAX_FOUND_PARTS])} z {len(sent)}." if len(parts) > MAX_FOUND_PARTS else ""
+    return (f"{body}\n\nZnalezione wpisy ({len(items)}):\n" + "\n".join(f"· {item['text']}" for item in items)
+            + f"\n\nZdania napisał Bielik; cytat każdego sprawdzono z bazą, sensu nie. Wpisy wyszukano w bazie.{unread} Godziny w czasie telefonu ({tools.timeframe.zone}).")
+
+
 def answer(question, tools, header, rules, dialog, ask_model, emit):
     documents, best = search(f"{question} {dialog[-300:]}" if dialog and len(question) < 30 else question, tools, emit)
     numbered, text = evidence(documents, tools.timeframe, EVIDENCE_TOKENS)
@@ -263,27 +402,14 @@ def answer(question, tools, header, rules, dialog, ask_model, emit):
     prompt = (f"{rules}\n\n{header}\n\n" + (f"DOTYCHCZASOWA ROZMOWA:\n{dialog}\n\n" if dialog else "")
               + f"WPISY Z TELEFONÓW (numer w nawiasie to źródło):\n{text}\n\nPYTANIE: {question}")
     result = ask_model(prompt, SCHEMA)
-    kept, dropped, known = [], 0, people.known_people(tools.phones, tools.owner_list())
-    for sentence in result.get("zdania", []):
-        item = numbered.get(sentence.get("zrodlo"))
-        if item is None or not quoted(sentence.get("cytat"), item):
-            item = next((other for other in numbered.values() if quoted(sentence.get("cytat"), other)), None)
-        text = without_inference(re.sub(r"\s*\(źródł[oa]:?[^)]*\)", "", sentence["tekst"]).strip(), item) if item else None
-        if not text or not names_present(text, item, tools, known) or not details_present(text, item, tools) or not author_matches(text, item, known):
-            dropped += 1
-        else:
-            kept.append((text, item))
-    if kept and embeddings.available(tools.endpoint):
-        left = embeddings.embed_texts([text for text, _ in kept], tools.endpoint)
-        right = embeddings.embed_texts([item["text"].split(": ", 1)[-1] + (f" {item['translated']}" if item["translated"] else "") for _, item in kept], tools.endpoint)
-        matching = [pair for pair, score in zip(kept, (left * right).sum(axis=1)) if score >= MIN_SUPPORT]
-        dropped += len(kept) - len(matching)
-        kept = list({normalized(text): (text, item) for text, item in reversed(matching)}.values())[::-1]
+    kept, rejected = checked(result, numbered, tools)
+    dropped, pointed = len(rejected), list({id(item): item for _, item, _ in rejected if item}.values())
     removed = f"\n\nUsunięto {dropped} zdań bez pokrycia w danych." if dropped else ""
-    if not kept or not result.get("jest_odpowiedz", True):
+    if not result.get("jest_odpowiedz", True) or not kept and not pointed:
         return nothing + removed
-    sources = list(dict.fromkeys(item["text"] for _, item in kept))
-    body = "\n".join(f"- {re.sub(r'^[^„\"]{0,60}→[^„\"]{0,40}: ?', '', text)} [#{sources.index(item['text']) + 1}]" for text, item in kept)
-    listing = "\n".join(f"#{number} {source}" for number, source in enumerate(sources, 1))
-    return (f"{body}\n\nŹródła (dosłownie z bazy):\n{listing}{removed}\n\nZdania napisał Bielik; cytat każdego sprawdzono z bazą, sensu nie. "
+    if not kept:
+        return ("Nie mam zdania zgodnego z danymi, ale te wpisy Bielik wskazał jako związane z pytaniem (dosłownie z bazy):\n"
+                + "\n".join(f"- {item['text']}" for item in pointed) + f"{removed}\n\nOceń je samodzielnie. Przeszukano cały indeks: {scope}. "
+                f"Godziny w czasie telefonu ({tools.timeframe.zone}).")
+    return (f"{written(kept, dropped)}\n\nZdania napisał Bielik; cytat każdego sprawdzono z bazą, sensu nie. "
             f"Przeszukano cały indeks: {scope}. Godziny w czasie telefonu ({tools.timeframe.zone}).")

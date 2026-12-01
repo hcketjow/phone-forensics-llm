@@ -4,7 +4,7 @@ import shutil
 import sqlite3
 from datetime import datetime
 
-
+from aleapp import extract_and_import
 from adapters import EXTRACTION_DIR, OLLAMA_NUM_GPU, OLLAMA_WORKERS, RESULTS_DIR
 from agent_domains import DOMAINS
 from agents import run_agents
@@ -53,8 +53,9 @@ def main():
     parser.add_argument("--skip-transcription", action="store_true", help="pomija Whisper")
     parser.add_argument("--skip-translation", action="store_true",
                         help="pomija tłumaczenie Bielikiem przez Ollama")
-    parser.add_argument("--skip-agents", action="store_true",
-                        help="pomija agentów LLM przeszukujących dane telefonu")
+    parser.add_argument("--skip-aleapp", action="store_true", help="pomija ALEAPP")
+    parser.add_argument("--with-agents", action="store_true",
+                        help="uruchamia też agentów LLM przeszukujących tabele aplikacji (długo, domyślnie wyłączone)")
     parser.add_argument("--agents", default=",".join(DOMAINS),
                         help="agenci LLM do uruchomienia, oddzieleni przecinkami")
     parser.add_argument("--no-memory", action="store_true",
@@ -78,7 +79,7 @@ def main():
         try:
             source_database = existing_database(args.database)
             run_directory, database_path = copy_database_to_results(source_database, args.results)
-            print(f"[1/5] Ekstrakcja pominięta; kopia: {database_path}")
+            print(f"[1/4] Ekstrakcja pominięta; kopia: {database_path}")
             print(f"  katalog: {run_directory}")
         except FileNotFoundError as error:
             parser.error(str(error))
@@ -86,26 +87,29 @@ def main():
         extraction = args.extraction or EXTRACTION_DIR
         if not os.path.isdir(extraction):
             parser.error(f"folder ekstrakcji nie istnieje: {extraction}")
-        print("[1/5] Ekstrakcja danych")
+        print("[1/4] Ekstrakcja danych")
         run_dir, database_path = extract(extraction, args.results, args.no_media)
         print(f"  wynik: {database_path}")
         print(f"  katalog: {run_dir}")
+        if not args.skip_aleapp:
+            print("ALEAPP (bez sieci, ekstrakcja tylko do odczytu)")
+            extract_and_import(extraction, run_dir, database_path)
 
     if not args.skip_images:
-        print("\n[2/5] Analiza obrazów")
+        print("\n[2/4] Analiza obrazów")
         analyze_images(database_path)
         free_gpu()
         print("  Rozpoznawanie tekstu na obrazach (OCR)")
         recognize_text(database_path)
 
     if not args.skip_transcription:
-        print("\n[3/5] Transkrypcja nagrań Whisper")
+        print("\n[3/4] Transkrypcja nagrań Whisper")
         transcribe(database_path)
     free_gpu()
     num_gpu = None if args.num_gpu.lower() == "auto" else int(args.num_gpu)
 
     if not args.skip_translation:
-        print("\n[4/5] Tłumaczenie Bielikiem")
+        print("\n[4/4] Tłumaczenie Bielikiem")
         translator = TlumaczLLM(args.model, args.ollama, num_gpu=num_gpu)
         connection = sqlite3.connect(database_path)
         for table, column in (
@@ -117,8 +121,8 @@ def main():
         connection.commit()
         connection.close()
 
-    if not args.skip_agents:
-        print("\n[5/5] Agenci LLM (wyszukiwanie danych i odrzucanie szumu)")
+    if args.with_agents:
+        print("\nAgenci LLM (wyszukiwanie danych i odrzucanie szumu)")
         run_agents(database_path, [name.strip() for name in args.agents.split(",") if name.strip()],
                    args.model, args.ollama, num_gpu=num_gpu, workers=args.workers, use_memory=not args.no_memory)
 

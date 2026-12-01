@@ -11,7 +11,7 @@ from agent_clusters import plain, seconds
 from contact_names import lid_numbers, number_key
 from databases import table_columns, table_exists
 
-RAW = {"events", "app_data", "settings", "files", "sources", "table_catalog"}
+RAW = {"events", "app_data", "settings", "files", "sources", "table_catalog", "aleapp_kontrola"}
 DERIVED = {"agent_decisions", "agent_pokrycie", "agent_miejsca", "agent_tozsamosci", "agent_indeks"}
 ORIGINS, CONTROL = "dane_pochodzenie", "dane_kontrola"
 COMMON = ("metoda", "rodzaj", "wiarygodnosc", "aplikacja", "zrodlo", "artifact", "duplikat_id INTEGER", "szczegoly")
@@ -27,6 +27,10 @@ DOMAINS = {
     "aktywnosc": ("time_utc", "koniec_utc", "pakiet", "nazwa", "zdarzenie", "opis"),
     "urzadzenie": ("time_utc", "zdarzenie", "opis", "nazwa", "mac"),
     "kalendarz": ("time_utc", "koniec_utc", "tytul", "miejsce", "opis"),
+    "reakcje": ("time_utc", "kierunek", "kontakt", "nazwa_kontaktu", "reakcja", "tresc"),
+    "zmiany": ("time_utc", "kierunek", "kontakt", "nazwa_kontaktu", "zdarzenie", "tresc", "wyslano_utc"),
+    "schowek": ("time_utc", "tresc", "pakiet"),
+    "poczta": ("time_utc", "konto", "nadawca", "odbiorca", "temat", "tresc"),
     "media": ("time_utc", "nazwa", "sciezka", "typ", "rozmiar", "latitude", "longitude", "opis", "obiekty", "tekst", "tlumaczenie"),
 }
 
@@ -35,6 +39,11 @@ def contact(row):
     kind = str(row.get("type") or "")
     target = "email" if kind == "email" or "@" in str(row.get("value") or "") and "whatsapp" not in kind else "login" if kind == "whatsapp" else "telefon"
     return {"name": "nazwa", "value": target, "source": "aplikacja", "artifact": "artifact"}
+
+
+def aleapp_contact(row):
+    value = str(row.get("value") or "")
+    return {"name": "nazwa", "value": "login" if "@lid" in value or "@s.whatsapp" in value else "email" if "@" in value else "telefon", "source": "aplikacja", "artifact": "artifact"}
 
 
 def found_by(row):
@@ -52,16 +61,21 @@ def image_method(row):
 SOURCES = (
     ("wiadomosci", "messages", "adapter", {"time_utc": "time_utc", "source": "aplikacja", "direction": "kierunek", "contact": "kontakt", "contact_name": "nazwa_kontaktu",
                                            "body": "tresc", "attachment": "zalacznik", "translated_text": "tlumaczenie", "artifact": "artifact", "type": "rodzaj"}),
+    ("wiadomosci", "aleapp_messages", "aleapp", {"time_utc": "time_utc", "source": "aplikacja", "direction": "kierunek", "contact": "kontakt",
+                                                 "contact_name": "nazwa_kontaktu", "body": "tresc", "attachment": "zalacznik", "type": "rodzaj", "artifact": "artifact"}),
     ("wiadomosci", "agent_wiadomosci", found_by, {**AGENT, "direction": "kierunek", "contact": "kontakt", "contact_name": "nazwa_kontaktu", "body": "tresc",
                                                   "attachment": "zalacznik", "identity_id": "osoba_id"}),
     ("polaczenia", "calls", "adapter", {"time_utc": "time_utc", "source": "aplikacja", "direction": "kierunek", "number": "numer", "contact_name": "nazwa_kontaktu",
                                         "duration_s": "czas_s", "artifact": "artifact"}),
+    ("polaczenia", "aleapp_calls", "aleapp", {"time_utc": "time_utc", "direction": "kierunek", "number": "numer", "duration_s": "czas_s", "artifact": "artifact"}),
     ("polaczenia", "agent_polaczenia", found_by, {**AGENT, "direction": "kierunek", "number": "numer", "contact_name": "nazwa_kontaktu", "duration_s": "czas_s",
                                                   "identity_id": "osoba_id"}),
     ("osoby", "contacts", "adapter", contact),
+    ("osoby", "aleapp_contacts", "aleapp", aleapp_contact),
     ("osoby", "agent_osoby", found_by, {**AGENT, "name": "nazwa", "phone": "telefon", "email": "email", "handle": "login", "identity_id": "osoba_id"}),
     ("konta", "accounts", "adapter", {"name": "login", "type": "usluga", "source": "zrodlo", "artifact": "artifact"}),
     ("konta", "saved_logins", "adapter", {"created_utc": "time_utc", "browser": "aplikacja", "url": "usluga", "username": "login", "artifact": "artifact"}),
+    ("konta", "aleapp_accounts", "aleapp", {"login": "login", "service": "usluga", "name": "nazwa", "artifact": "artifact"}),
     ("konta", "agent_konta", found_by, {**AGENT, "login": "login", "service": "usluga", "name": "nazwa", "identity_id": "osoba_id"}),
     ("miejsca", "locations", location_method, {"time_utc": "time_utc", "latitude": "latitude", "longitude": "longitude", "app": "aplikacja", "artifact": "artifact",
                                                "place": "nazwa", "source": "zrodlo", "reliability": "wiarygodnosc", "locality": "miejscowosc"}),
@@ -73,6 +87,8 @@ SOURCES = (
     ("przegladanie", "cookies", "adapter", {"created_utc": "time_utc", "browser": "aplikacja", "host": "url", "name": "tytul", "artifact": "artifact"}),
     ("przegladanie", "downloads", "adapter", {"time_utc": "time_utc", "browser": "aplikacja", "path": "tytul", "page_url": "url", "artifact": "artifact"}),
     ("przegladanie", "autofill", "adapter", {"last_used_utc": "time_utc", "browser": "aplikacja", "field": "tytul", "value": "fraza", "artifact": "artifact"}),
+    ("przegladanie", "aleapp_history", "aleapp", {"time_utc": "time_utc", "browser": "aplikacja", "url": "url", "title": "tytul", "artifact": "artifact"}),
+    ("przegladanie", "aleapp_searches", "aleapp", {"time_utc": "time_utc", "source": "aplikacja", "term": "fraza", "url": "url", "artifact": "artifact"}),
     ("przegladanie", "agent_przegladanie", found_by, {**AGENT, "url": "url", "title": "tytul", "search_term": "fraza"}),
     ("aktywnosc", "app_usage", "adapter", {"time_utc": "time_utc", "end_utc": "koniec_utc", "package": "pakiet", "app_name": "nazwa", "event": "zdarzenie",
                                            "details": "opis", "source": "zrodlo", "artifact": "artifact"}),
@@ -89,6 +105,13 @@ SOURCES = (
     ("kalendarz", "calendar_events", "adapter", {"start_utc": "time_utc", "end_utc": "koniec_utc", "title": "tytul", "location": "miejsce", "description": "opis",
                                                  "calendar": "zrodlo", "artifact": "artifact"}),
     ("kalendarz", "agent_kalendarz", found_by, {**AGENT, "end_time": "koniec_utc", "title": "tytul", "location": "miejsce", "description": "opis"}),
+    ("reakcje", "aleapp_reactions", "aleapp", {"time_utc": "time_utc", "direction": "kierunek", "contact": "kontakt", "contact_name": "nazwa_kontaktu", "reaction": "reakcja",
+                                               "body": "tresc", "artifact": "artifact"}),
+    ("zmiany", "aleapp_changes", "aleapp", {"time_utc": "time_utc", "event": "zdarzenie", "direction": "kierunek", "contact": "kontakt", "contact_name": "nazwa_kontaktu",
+                                            "body": "tresc", "message_utc": "wyslano_utc", "artifact": "artifact"}),
+    ("schowek", "aleapp_clipboard", "aleapp", {"time_utc": "time_utc", "kind": "rodzaj", "body": "tresc", "app": "pakiet", "artifact": "artifact"}),
+    ("poczta", "aleapp_mail", "aleapp", {"time_utc": "time_utc", "account": "konto", "sender": "nadawca", "recipient": "odbiorca", "subject": "temat", "body": "tresc",
+                                         "artifact": "artifact"}),
     ("media", "media", "adapter", {"taken_utc": "time_utc", "name": "nazwa", "device_path": "sciezka", "mime_type": "typ", "size": "rozmiar", "latitude": "latitude",
                                    "longitude": "longitude", "source": "zrodlo", "artifact": "artifact"}),
     ("media", "photos", "adapter", {"taken_utc": "time_utc", "app": "aplikacja", "name": "nazwa", "path": "sciezka", "size": "rozmiar", "latitude": "latitude",
@@ -103,7 +126,7 @@ SOURCES = (
 )
 KINDS = {"browser_history": "odwiedziny", "searches": "wyszukiwanie", "typed_urls": "wpisany adres", "cookies": "ciasteczko", "downloads": "pobranie", "autofill": "autouzupełnianie",
          "app_usage": "użycie aplikacji", "permission_access": "użycie uprawnienia", "installed_apps": "zainstalowana aplikacja", "routines": "rutyna", "messengers": "komunikator",
-         "photos": "zdjęcie", "voices": "nagranie", "media": "plik", "bluetooth_devices": "Bluetooth", "device_info": "informacja", "saved_logins": "zapisany login"}
+         "aleapp_history": "odwiedziny", "aleapp_searches": "wyszukiwanie", "photos": "zdjęcie", "voices": "nagranie", "media": "plik", "bluetooth_devices": "Bluetooth", "device_info": "informacja", "saved_logins": "zapisany login"}
 
 
 def filled(value):
@@ -114,8 +137,22 @@ def encode(value):
     return {"hex": value.hex()} if isinstance(value, bytes) else value
 
 
+def pair_key(domain, table, values):
+    moment = values.get("time_utc")
+    if domain == "wiadomosci":
+        content = plain(values.get("tresc")) or os.path.basename(str(values.get("zalacznik") or ""))
+        return moment, values.get("kierunek"), content
+    if domain == "polaczenia":
+        return moment, number_key(values.get("numer"))
+    if domain == "przegladanie":
+        return (moment, "fraza", plain(values.get("fraza"))) if table in ("searches", "aleapp_searches") else (moment, "url", str(values.get("url") or "").split("://", 1)[-1].rstrip("/"))
+    if domain == "osoby":
+        return number_key(values.get("telefon")) or values.get("email") or values.get("login")
+    return plain(values.get("login")), str(values.get("usluga") or "").lower()
+
+
 def load(db, domain):
-    records, by_artifact, origins = [], {}, []
+    records, by_artifact, origins, pairs = [], {}, [], {}
     adapter_tables = [entry for entry in SOURCES if entry[0] == domain]
     for _, table, method, mapping in adapter_tables:
         if not table_exists(db, table):
@@ -128,10 +165,14 @@ def load(db, domain):
             used = method(row) if callable(method) else method
             artifact = row.get("artifact")
             record = by_artifact.get(artifact) if filled(artifact) else None
-            if record is not None and (agent and not record["agent_free"] or not agent and table not in ("image_analysis", "detections", "transcriptions")):
+            if table.startswith("aleapp_"):
+                mapped = {target: row[column] for column, target in targets.items() if filled(row.get(column))}
+                waiting = pairs.get(pair_key(domain, table, mapped), [])
+                record = next((candidate for candidate in waiting if domain in ("osoby", "konta") or table not in candidate["details_from"]), None)
+            elif record is not None and (agent and not record["agent_free"] or not agent and table not in ("image_analysis", "detections", "transcriptions")):
                 record = None
             if record is None:
-                record = {"values": {}, "methods": [], "details": {}, "agent_free": not agent}
+                record = {"values": {}, "methods": [], "details": {}, "agent_free": not agent, "details_from": set()}
                 records.append(record)
                 if filled(artifact) and not agent:
                     by_artifact.setdefault(artifact, record)
@@ -152,6 +193,11 @@ def load(db, domain):
                     rest[column] = encode(value)
             if rest:
                 record["details"].setdefault(table, []).append(rest)
+            record["details_from"].add(table)
+            if not agent and not table.startswith("aleapp_"):
+                waiting = pairs.setdefault(pair_key(domain, table, record["values"]), [])
+                if not any(candidate is record for candidate in waiting):
+                    waiting.append(record)
             origins.append((record, table, rowid))
     return records, origins
 
@@ -201,7 +247,7 @@ def mark_duplicates(records, same, window, snippet=None):
     trusted = [(number, record["values"], seconds(record["values"].get("time_utc"))) for number, record in enumerate(records, 1)
                if "adapter" in record["methods"]]
     kept = []
-    agent_only = [(number, record) for number, record in enumerate(records, 1) if "adapter" not in record["methods"]]
+    agent_only = [(number, record) for number, record in enumerate(records, 1) if not {"adapter", "aleapp"} & set(record["methods"])]
     for number, record in sorted(agent_only, key=lambda entry: not filled(entry[1]["values"].get("kierunek"))):
         values, moment = record["values"], seconds(record["values"].get("time_utc"))
         original = next((other for other, other_values, other_moment in trusted + kept

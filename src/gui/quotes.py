@@ -1,7 +1,7 @@
 import re
 
 from agent_fields import normalized
-from gui import analysis, people, records, talks
+from gui import analysis, people, records, talks, traces
 
 IN_QUOTES = re.compile(r"[\"„”“»«]\s*([^\"„”“»«]{2,}?)\s*[\"„”“»«]|(?:^|\s)'([^']{2,})'")
 WROTE = re.compile(r"(?i)\b(?:kto|kiedy|komu|do kogo|gdzie)\b.*?\b(?:na|od|do)?(?:pisał\w*|pisal\w*|wysłał\w*|wyslal\w*|powiedział\w*|powiedzial\w*|użył\w*|uzyl\w*|pada|padł\w*|padl\w*)\b(?:\s+(?:wiadomość|wiadomosc|sms\w*|słow\w*|slow\w*|tekst|treść|tresc|to|coś takiego))*\s*[:,]?\s*(.+?)\s*\??$")
@@ -34,15 +34,22 @@ def answer(question, tools):
         return None
     messages = [record for record in talks.load(tools, "messages") if record["body"] and all(matches(text, (record["body"], record["translated_text"])) for text in texts)]
     others = [item for item in records.texts(tools.phones) if all(matches(text, (item["text"], item["translated_text"])) for text in texts)]
+    traces_found = [(phone, row, line) for phone in tools.phones for domain, line in (("schowek", traces.clipboard_line), ("poczta", traces.mail_line))
+                    for row in records.read(phone["db_path"], domain) if all(matches(text, (row["tresc"], row.get("temat"))) for text in texts)]
     end = "\n\n" + talks.BY_CODE.format(zone=tools.timeframe.zone)
     label = ", ".join(f"„{text}”" for text in texts)
-    if not messages and not others:
-        return f"W żadnej wiadomości, nagraniu ani odczytanym tekście z obrazu nie ma fragmentu {label}." + end if explicit else None
+    if not messages and not others and not traces_found:
+        return f"W żadnej wiadomości, nagraniu, schowku, poczcie ani odczytanym tekście z obrazu nie ma fragmentu {label}." + end if explicit else None
     lines = [f"Fragment {label}: {len(messages)} wiadomości, {len(others)} nagrań i tekstów z obrazów"]
     lines += [talks.line(record, tools) for record in messages[:MAX_LINES]]
     if len(messages) > MAX_LINES:
         lines.append(f"Pokazano {MAX_LINES} z {len(messages)}.")
     lines += [f"- {tools.timeframe.text(item['time_utc'])}: {item['kind']} {item['who']} w {item['phone']}, autor nieustalony" for item in others[:MAX_LINES]]
+    if not messages and any(row.get("pakiet") for _, row, _ in traces_found):
+        lines.append("Tego tekstu nie ma w żadnej wysłanej ani odebranej wiadomości; jest tylko w schowku.")
+    lines += [f"- {line(row, phone, tools)}" for phone, row, line in traces_found[:MAX_LINES]]
+    if any(row.get("pakiet") for _, row, _ in traces_found):
+        lines.append(traces.CLIPBOARD_NOTE)
     numbers = unknown_numbers(messages, tools)
     if numbers:
         lines.append(f"\nNumer {', '.join(numbers)} nie ma nazwy w kontaktach.")

@@ -303,7 +303,7 @@ function progressHtml(phone) {
     </div>`;
 }
 
-const PIPELINE_STEPS = [[3, "Ekstrakcja"], [15, "Zdjęcia + OCR"], [32, "Nagrania"], [38, "Tłumaczenie"], [45, "Agenci"], [98, "Indeks"], [100, "Gotowe"]];
+const PIPELINE_STEPS = [[3, "Ekstrakcja + ALEAPP"], [35, "Zdjęcia + OCR"], [65, "Nagrania"], [80, "Tłumaczenie"], [97, "Wspólne tabele"], [100, "Gotowe"]];
 
 function renderPhoneCards() {
   const box = findElement("#phone-cards");
@@ -345,7 +345,7 @@ function phoneCard(phone) {
     <div class="head"><span class="dot ${statusClass(phone.status)}"></span><b class="pname">${escapeHtml(phone.name)}</b></div>
     <div class="status-line ${phone.status === "błąd" ? "error" : ""}">${escapeHtml(statusText(phone))}</div>
     ${working ? progressHtml(phone) : ""}
-    ${phone.status === "dodany" ? `<p class="small mb-0">Przetwarzanie: ekstrakcja → zdjęcia i OCR → nagrania → tłumaczenie → agenci. Może potrwać kilka godzin; dane i rozmowa z Bielikiem będą dostępne po zakończeniu.</p>` : ""}
+    ${phone.status === "dodany" ? `<p class="small mb-0">Przetwarzanie: ekstrakcja → zdjęcia i OCR → nagrania → tłumaczenie → wspólne tabele. Zwykle kilkanaście minut; dane i rozmowa z Bielikiem będą dostępne po zakończeniu.</p>` : ""}
     <div class="view">
       <div class="field"><span class="label">Związek ze sprawą</span><span><span class="badge">${escapeHtml(phone.relation_label)}</span></span></div>
       <div class="field"><span class="label">Notatka śledczego</span>
@@ -386,7 +386,7 @@ function phoneCard(phone) {
   const start = card.querySelector(".start");
   if (start) start.onclick = async () => {
     const confirmed = await modal({ title: `Przeprowadzić ekstrakcję – ${phone.name}?`, confirm: "▶ Uruchom",
-      html: `<p>Ruszy pełne przetwarzanie: ekstrakcja danych, analiza zdjęć i OCR, transkrypcja nagrań, tłumaczenie i agenci Bielika.</p>
+      html: `<p>Ruszy pełne przetwarzanie: ekstrakcja danych, analiza zdjęć i OCR, transkrypcja nagrań i tłumaczenie.</p>
              <p class="hint small">Może to potrwać kilka godzin i zajmie kartę graficzną. Postęp zobaczysz na karcie telefonu; możesz w tym czasie zamknąć przeglądarkę, ale nie serwer GUI.</p>` });
     if (!confirmed) return;
     try {
@@ -537,7 +537,7 @@ async function uploadPhone(name, files) {
 }
 
 const PHONE_SUBTABS = [["conversations", "Konwersacje"], ["topics", "Tematy rozmów"], ["calls", "Połączenia"],
-  ["persons", "Osoby"], ["locations", "Lokalizacje"], ["clusters", "Skupiska miejsc"], ["recordings", "Nagrania"], ["images", "Zdjęcia"],
+  ["persons", "Osoby"], ["locations", "Lokalizacje"], ["clusters", "Skupiska miejsc"], ["recordings", "Nagrania"], ["images", "Zdjęcia"], ["traces", "Inne ślady"],
   ["log", "Log przetwarzania"]];
 
 function renderPhone(root, phone, soft) {
@@ -565,7 +565,7 @@ function renderPhone(root, phone, soft) {
     }).catch(() => {});
   }
   ({ conversations: viewConversations, topics: viewTopics, calls: viewCalls, persons: viewPersons,
-     locations: viewLocations, clusters: viewClusters, recordings: viewRecordings, images: viewImages, log: viewLog })[sub](body, phone);
+     locations: viewLocations, clusters: viewClusters, recordings: viewRecordings, images: viewImages, traces: viewTraces, log: viewLog })[sub](body, phone);
 }
 
 async function viewLog(body, phone) {
@@ -676,7 +676,7 @@ function bubbleHtml(phone, message) {
     html += `<div class="hint small">📎 ${escapeHtml(message.attachment.split("/").pop())} (brak pliku w ekstrakcji)</div>`;
   }
   if (message.transcription) html += `<div class="tr">🎙 ${escapeHtml(message.transcription)}${message.transcription_translated && message.transcription_translated !== message.transcription ? `<br>PL: ${escapeHtml(message.transcription_translated)}` : ""}</div>`;
-  const status = [message.method.includes("adapter") ? null : "znalezione tylko przez agenta", message.notes, message.read_utc ? `odczytano ${message.read_utc.slice(0, 16)}` : null].filter(Boolean).join(" · ");
+  const status = [message.method.includes("adapter") ? null : message.method.includes("aleapp") ? "znalezione tylko przez ALEAPP" : "znalezione tylko przez agenta", message.notes, message.read_utc ? `odczytano ${message.read_utc.slice(0, 16)}` : null].filter(Boolean).join(" · ");
   html += `<div class="meta">${formatTime(message.time)}${status ? " · " + escapeHtml(status) : ""}</div>`;
   return html;
 }
@@ -798,6 +798,21 @@ async function viewLocations(body, phone) {
     filters: [{ label: "Wiarygodność", value: (location) => location.reliability, order: (value) => RELIABILITY_RANK[value] },
       { label: "Skąd", value: (location) => location.found_by },
       { label: "Ze współrzędnymi", value: (location) => (location.latitude != null ? "tak" : "nie") }],
+  });
+}
+
+async function viewTraces(body, phone) {
+  const traces = await api(`/api/phones/${phone.id}/traces`);
+  dataTable(body, `traces-${phone.id}`, {
+    rows: traces, empty: "Brak danych z ALEAPP dla tego telefonu.", defaultSort: [0, -1],
+    columns: [
+      { label: "Czas lokalny", sort: (trace) => trace.time, html: (trace) => formatTime(trace.time) },
+      { label: "Rodzaj", sort: (trace) => trace.kind, html: (trace) => escapeHtml(trace.kind) },
+      { label: "Kto", sort: (trace) => trace.who, html: (trace) => escapeHtml(trace.who) },
+      { label: "Treść", text: (trace) => trace.text, html: (trace) => escapeHtml(trace.text) },
+      { label: "Źródło", sort: (trace) => trace.source, html: (trace) => `<span class="small">${escapeHtml(trace.source)}</span>` },
+    ],
+    filters: [{ label: "Rodzaj", value: (trace) => trace.kind }, { label: "Źródło", value: (trace) => trace.source }],
   });
 }
 
@@ -1100,6 +1115,85 @@ async function renderLinks(root) {
   });
 }
 
+const ANSWER_METHODS = [
+  { pattern: /^Streszczenie \(|Streszczenie napisał model/, key: "mixed", label: "Bielik · streszczenie", title: "Bielik przeczytał wszystkie wskazane wiadomości i je streścił." },
+  { pattern: /Wpisy wyszukano w bazie/, key: "code", label: "Bielik · wpisy z bazy", title: "Wpisy wyszukano w bazie zapytaniem, odpowiedź napisał Bielik." },
+  { pattern: /Zdania napisał Bielik|Przeszukano cały indeks|nie znalazłem odpowiedzi na to pytanie/, key: "rag", label: "Bielik · RAG", title: "Wpisy znalazł indeks RAG, odpowiedź napisał Bielik." },
+];
+const CHAT_EXAMPLES = ["Ile osób jest w kontaktach?", "Do kogo należy telefon A16?", "Czy ktoś groził?", "Czy telefony są powiązane?", "Kto usunął wiadomości?", "Co było w schowku?"];
+const LIST_LIMIT = 12;
+const answerMethod = (text) => ANSWER_METHODS.find((method) => method.pattern.test(text));
+const inlineHtml = (text) => escapeHtml(text)
+  .replace(/„([^”]*)”/g, '<q class="quoted">$1</q>')
+  .replace(/\[#(\d+)\]/g, '<button type="button" class="source-chip" data-source="$1">$1</button>')
+  .replace(/ → /g, ' <span class="arrow-to">→</span> ');
+
+function itemHtml(line) {
+  const text = line.replace(/^- /, "");
+  const timed = text.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})(:\d{2})?: ([\s\S]*)$/) || text.match(/^(bez czasu)()(): ([\s\S]*)$/);
+  if (!timed) return `<li>${inlineHtml(text)}</li>`;
+  const message = timed[4].match(/^([^:„]{1,80} → [^:„]{1,80}): ([\s\S]*)$/);
+  const content = message ? `<div class="who">${inlineHtml(message[1])}</div><div>${inlineHtml(message[2])}</div>` : `<div>${inlineHtml(timed[4])}</div>`;
+  return `<li class="event"><time><b>${escapeHtml(timed[2])}</b>${timed[3] ? `<small>${escapeHtml(timed[3])}</small>` : ""}<span>${escapeHtml(timed[1])}</span></time><div>${content}</div></li>`;
+}
+
+function listHtml(lines) {
+  const visible = lines.slice(0, LIST_LIMIT).map(itemHtml).join(""), rest = lines.slice(LIST_LIMIT);
+  return `<ul class="answer-list">${visible}</ul>${rest.length ? `<details class="more-items"><summary>Pokaż pozostałe ${rest.length}</summary><ul class="answer-list">${rest.map(itemHtml).join("")}</ul></details>` : ""}`;
+}
+
+function answerHtml(text) {
+  const method = answerMethod(text);
+  const notes = [], sources = [], blocks = [], found = [];
+  let list = [], missed = null;
+  const flush = () => { if (list.length) { if (missed) { blocks.push(`<details class="more-items missed"><summary>${escapeHtml(missed)}</summary>${listHtml(list)}</details>`); missed = null; } else blocks.push(listHtml(list)); list = []; } };
+  const merged = text.split("\n").reduce((lines, line) => {
+    const quoteOpen = lines.length && (lines[lines.length - 1].split("„").length > lines[lines.length - 1].split("”").length);
+    if (quoteOpen) lines[lines.length - 1] += ` ${line}`; else lines.push(line);
+    return lines;
+  }, []);
+  merged.forEach((raw, index) => {
+    const line = raw.trim();
+    const source = line.match(/^#(\d+) (.*)$/);
+    if (!line || /^Źródła( \(dosłownie z bazy\))?:$/.test(line)) return;
+    if (source) { sources.push(`<li id="source-${source[1]}" data-source="${source[1]}"><span class="source-chip static">${source[1]}</span><span>${inlineHtml(source[2].replace(/^- /, ""))}</span></li>`); return; }
+    if (/Odpowiedź złożona przez kod|Zdania napisał Bielik|Streszczenie napisał model|kategorię przypisał Bielik|Przeszukano cały indeks|^Usunięto \d+ zdań|^Literówki odczytano|Godziny w czasie telefonu/.test(line)) { notes.push(line); return; }
+    if (line.startsWith("· ")) { found.push(`- ${line.slice(2)}`); return; }
+    if (/^Znalezione wpisy \(\d+\):$/.test(line) || line === "Pozostałe są na liście znalezionych wpisów.") return;
+    if (line.startsWith("- ")) { list.push(line); return; }
+    flush();
+    if (/^Znalezione, nieopisane przez Bielika/.test(line)) { missed = line.replace(/:$/, ""); return; }
+    const next = (merged.slice(index + 1).find((other) => other.trim()) || "").trim();
+    const heading = line.match(/^===\s*(.*?)\s*(?:===)?$/);
+    if (heading || (/^[A-ZĄĆĘŁŃÓŚŹŻ]{4}/.test(line) && line === line.toUpperCase()) || /^[A-ZĄĆĘŁŃÓŚŹŻ][A-ZĄĆĘŁŃÓŚŹŻ ,]{5,}\(/.test(line)) blocks.push(`<h6>${inlineHtml(heading ? heading[1] : line)}</h6>`);
+    else if (next.startsWith("- ") && line.length < 140) blocks.push(`<p class="lead-line">${inlineHtml(line)}</p>`);
+    else blocks.push(`<p>${inlineHtml(line)}</p>`);
+  });
+  flush();
+  return `<div class="answer-head"><span class="answer-name">Bielik</span>${method ? `<span class="method ${method.key}" title="${method.title}">${method.label}</span>` : ""}
+      <button type="button" class="copy-answer" title="Kopiuj odpowiedź">Kopiuj</button></div>
+    <div class="answer-body">${blocks.join("")}</div>
+    ${sources.length ? `<details class="sources"><summary>Źródła z bazy (${sources.length})</summary><ul>${sources.join("")}</ul></details>` : ""}
+    ${found.length ? `<details class="sources found"><summary>Wszystkie znalezione wpisy (${found.length})</summary>${listHtml(found)}</details>` : ""}
+    ${notes.length ? `<div class="answer-notes">${notes.map((note) => `<div>${inlineHtml(note)}</div>`).join("")}</div>` : ""}`;
+}
+
+function wireAnswer(element, text) {
+  findElement(".copy-answer", element).onclick = async () => {
+    try { await navigator.clipboard.writeText(text); toast("Skopiowano odpowiedź"); } catch (error) { toast("Nie udało się skopiować", true); }
+  };
+  element.querySelectorAll("button.source-chip").forEach((chip) => {
+    chip.onclick = () => {
+      const details = findElement(".sources", element), target = details && findElement(`li[data-source="${chip.dataset.source}"]`, details);
+      if (!target) return;
+      details.open = true;
+      target.scrollIntoView({ block: "center", behavior: "smooth" });
+      target.classList.add("flash");
+      setTimeout(() => target.classList.remove("flash"), 1600);
+    };
+  });
+}
+
 state.chats = {};
 state.periods = {};
 const chatBusy = (caseId) => Boolean(state.chats[caseId]);
@@ -1112,7 +1206,8 @@ function updateLiveAnswer(caseId) {
   const chat = state.chats[caseId] || {};
   const text = chat.text || "";
   element.className = `msg assistant ${text ? "" : "thinking"}`;
-  element.textContent = text || chat.status || "Bielik analizuje dane…";
+  if (text) { element.innerHTML = answerHtml(text); wireAnswer(element, text); }
+  else element.innerHTML = `<span class="dots"><i></i><i></i><i></i></span> ${escapeHtml(chat.status || "Szukam w danych…")}`;
   log.scrollTop = log.scrollHeight;
 }
 
@@ -1208,13 +1303,11 @@ async function renderChat(root, error = null) {
       <div class="chat-log" id="chat-log"></div>
       <div>
         <div class="chat-tools">
-          <span class="hint small">Bielik widzi: opis sprawy, ${ready}/${state.case.phones.length} przetworzonych telefonów z oznaczeniem związku,
-            właścicieli telefonów i wyniki zapytań do bazy. Pytania o właściciela i „co X pisał” rozstrzyga kod,
-            pozostałe odpowiedzi (do ok. 1 min) sprawdź ze źródłami #n.</span>
-          <span class="line"><button id="clear-chat" class="ghost danger small-btn" ${busyNow ? "disabled" : ""}>Wyczyść rozmowę</button></span>
+          <span class="small legend">Odpowiada Bielik na podstawie wpisów z bazy. Numer przy zdaniu prowadzi do źródła.</span>
+          <span class="line"><button type="button" id="toggle-period" class="ghost small-btn">Okres analizy</button>
+            <button id="clear-chat" class="ghost danger small-btn" ${busyNow ? "disabled" : ""}>Wyczyść rozmowę</button></span>
         </div>
-        <div class="period-bar" id="period-bar">
-          <span class="small"><b>Okres analizy:</b></span>
+        <div class="period-bar" id="period-bar" ${state.periods[caseId]?.from || state.periods[caseId]?.to ? "" : "hidden"}>
           <label class="small">od <input type="date" id="period-from"></label>
           <label class="small">do <input type="date" id="period-to"></label>
           <button type="button" class="ghost small-btn" id="period-all">Cały zakres</button>
@@ -1223,7 +1316,7 @@ async function renderChat(root, error = null) {
           <span class="hint small" id="period-info"></span>
         </div>
         <form class="chat-form" id="chat-form">
-          <textarea id="chat-input" rows="3" placeholder="Np. Czy telefony A16 i A22 mają wspólne kontakty? Kto z kim się kontaktował 24 października?"></textarea>
+          <textarea id="chat-input" rows="1" placeholder="Zadaj pytanie o sprawę… (Enter wysyła, Shift+Enter – nowa linia)"></textarea>
           <button class="primary" id="chat-send" ${busyNow ? "disabled" : ""}>${busyNow ? "Bielik odpowiada…" : "Wyślij"}</button>
         </form>
       </div>
@@ -1232,11 +1325,16 @@ async function renderChat(root, error = null) {
   const addMsg = (role, text) => {
     const element = document.createElement("div");
     element.className = `msg ${role}`;
-    element.textContent = text;
+    if (role === "assistant" && text) { element.innerHTML = answerHtml(text); wireAnswer(element, text); }
+    else element.textContent = text;
     log.appendChild(element);
     return element;
   };
-  if (!history.length && !busyNow) addMsg("assistant", "Zadaj pytanie o sprawę, np. o powiązania między telefonami, wspólne kontakty, miejsca albo treść rozmów.");
+  if (!history.length && !busyNow) {
+    log.innerHTML = `<div class="chat-empty"><h5>Zapytaj o sprawę</h5><p class="hint">Bielik odpowiada na podstawie wpisów znalezionych w bazie i podaje źródło każdego zdania.</p>
+      <div class="examples">${CHAT_EXAMPLES.map((example) => `<button type="button" class="example">${escapeHtml(example)}</button>`).join("")}</div></div>`;
+    log.querySelectorAll(".example").forEach((button) => { button.onclick = () => { findElement("#chat-input", root).value = button.textContent; findElement("#chat-form", root).requestSubmit(); }; });
+  }
   history.forEach((message) => addMsg(message.role, message.content));
   if (busyNow) {
     addMsg("assistant thinking", "").id = "chat-live";
@@ -1247,17 +1345,22 @@ async function renderChat(root, error = null) {
   log.scrollTop = log.scrollHeight;
 
   const input = findElement("#chat-input", root);
+  const grow = () => { input.style.height = "auto"; input.style.height = `${Math.min(input.scrollHeight + 2, 160)}px`; };
+  input.oninput = grow;
+  findElement("#toggle-period", root).onclick = () => { const bar = findElement("#period-bar", root); bar.hidden = !bar.hidden; };
   input.onkeydown = (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); findElement("#chat-form", root).requestSubmit(); } };
   findElement("#chat-form", root).onsubmit = async (event) => {
     event.preventDefault();
     const text = input.value.trim();
     if (!text || chatBusy(caseId)) return;
     input.value = "";
+    grow();
+    findElement(".chat-empty", log)?.remove();
     const send = findElement("#chat-send", root);
     send.disabled = true; send.textContent = "Bielik odpowiada…";
     findElement("#clear-chat", root).disabled = true;
     const questionElement = addMsg("user", text);
-    const live = addMsg("assistant thinking", "Bielik analizuje dane…");
+    const live = addMsg("assistant thinking", "Szukam w danych…");
     live.id = "chat-live";
     questionElement.scrollIntoView({ block: "nearest" });
     askBielik(caseId, text);

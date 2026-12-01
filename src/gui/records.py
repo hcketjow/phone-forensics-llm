@@ -25,6 +25,8 @@ def read(db_path, domain, where="1", agent_only=None):
     agent_only = domain in AGENT_ONLY_DOMAINS if agent_only is None else agent_only
     limit = "" if agent_only else " AND metoda NOT IN ('agent', 'agent (tekst)')"
     with analysis.open_ro(db_path) as db:
+        if not analysis.has_table(db, f"dane_{domain}"):
+            return []
         return [dict(row) for row in db.execute(f"SELECT * FROM dane_{domain} WHERE duplikat_id IS NULL AND ({where}){limit} ORDER BY id")]
 
 
