@@ -8,11 +8,11 @@ from aleapp import extract_and_import
 from adapters import EXTRACTION_DIR, OLLAMA_NUM_GPU, OLLAMA_WORKERS, RESULTS_DIR
 from agent_domains import DOMAINS
 from agents import run_agents
-from ocr import run as recognize_text
+from ocr import TextRecognizer
 from collect_extracted_data import extract
-from images import free_gpu, run as analyze_images
-from transcription import run as transcribe
-from translation import TlumaczLLM, translate_table
+from images import ImageAnalyzer, free_gpu
+from transcription import Transcriber
+from translation import TRANSLATED_COLUMNS, Translator
 from unified import build_or_warn
 
 
@@ -41,7 +41,7 @@ def copy_database_to_results(database_path, results=RESULTS_DIR):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description="Przetwarza ekstrakcję telefonu: ekstrakcja, zdjęcia, nagrania, tłumaczenie, wspólne tabele")
     parser.add_argument("extraction", nargs="?", default=None,
                         help="folder ze systemem plików wybranej ekstrakcji")
     parser.add_argument("--database", help="istniejąca baza data.db; pomija etap ekstrakcji")
@@ -97,27 +97,23 @@ def main():
 
     if not args.skip_images:
         print("\n[2/4] Analiza obrazów")
-        analyze_images(database_path)
+        ImageAnalyzer(database_path).run()
         free_gpu()
         print("  Rozpoznawanie tekstu na obrazach (OCR)")
-        recognize_text(database_path)
+        TextRecognizer(database_path).run()
 
     if not args.skip_transcription:
         print("\n[3/4] Transkrypcja nagrań Whisper")
-        transcribe(database_path)
+        Transcriber(database_path).run()
     free_gpu()
     num_gpu = None if args.num_gpu.lower() == "auto" else int(args.num_gpu)
 
     if not args.skip_translation:
         print("\n[4/4] Tłumaczenie Bielikiem")
-        translator = TlumaczLLM(args.model, args.ollama, num_gpu=num_gpu)
+        translator = Translator(args.model, args.ollama, num_gpu=num_gpu)
         connection = sqlite3.connect(database_path)
-        for table, column in (
-            ("messages", "body"),
-            ("transcriptions", "text"),
-            ("image_analysis", "description"),
-        ):
-            translate_table(connection, translator, table, column)
+        for table, column in TRANSLATED_COLUMNS:
+            translator.translate_table(connection, table, column)
         connection.commit()
         connection.close()
 

@@ -98,9 +98,9 @@ def other(read, contact):
                               "subject": text(row["subject_line"]), "body": text(row["message"])}, row
 
 
-def known_contacts(db):
-    lids = lid_numbers(db)
-    names = {number_key(value, lids): name for value, name in db.execute("SELECT contact, contact_name FROM messages WHERE contact_name IS NOT NULL")} if table_exists(db, "messages") else {}
+def known_contacts(database):
+    lids = lid_numbers(database)
+    names = {number_key(value, lids): name for value, name in database.execute("SELECT contact, contact_name FROM messages WHERE contact_name IS NOT NULL")} if table_exists(database, "messages") else {}
 
     def contact(jid):
         key = number_key(jid, lids)
@@ -112,7 +112,7 @@ def known_contacts(db):
 def import_report(database_path, lava_path):
     report = sqlite3.connect(f"file:{lava_path}?mode=ro", uri=True)
     report.row_factory = sqlite3.Row
-    db = sqlite3.connect(database_path, timeout=60)
+    database = sqlite3.connect(database_path, timeout=60)
     counts = {}
 
     def read(table):
@@ -123,27 +123,27 @@ def import_report(database_path, lava_path):
             yield {**dict(row), "lava_table": table}
 
     try:
-        contact = known_contacts(db)
-        with db:
+        contact = known_contacts(database)
+        with database:
             for table, columns in TABLES.items():
-                db.execute(f"DROP TABLE IF EXISTS {table}")
-                db.execute(f"CREATE TABLE {table} ({', '.join(columns)})")
+                database.execute(f"DROP TABLE IF EXISTS {table}")
+                database.execute(f"CREATE TABLE {table} ({', '.join(columns)})")
             for source in (messages, other):
                 for table, values, row in source(read, contact):
                     values["artifact"] = f"aleapp:{row['lava_table']}:{row['lava_row']}"
-                    db.execute(f"INSERT INTO {table} VALUES ({', '.join('?' * len(TABLES[table]))})", [values.get(column) for column in TABLES[table]])
+                    database.execute(f"INSERT INTO {table} VALUES ({', '.join('?' * len(TABLES[table]))})", [values.get(column) for column in TABLES[table]])
                     counts[row["lava_table"]][1] += 1
             lost = {table: count for table, count in counts.items() if count[0] != count[1]}
             if lost:
                 raise RuntimeError(f"import ALEAPP wycofany, niezgodne liczby wierszy: {lost}")
-            db.execute(f"DROP TABLE IF EXISTS {CHECK}")
-            db.execute(f"CREATE TABLE {CHECK} (tabela, wierszy INTEGER, zaimportowano INTEGER, raport)")
+            database.execute(f"DROP TABLE IF EXISTS {CHECK}")
+            database.execute(f"CREATE TABLE {CHECK} (tabela, wierszy INTEGER, zaimportowano INTEGER, raport)")
             for (table,) in report.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\'").fetchall():
                 total = report.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
                 if total:
-                    db.execute(f"INSERT INTO {CHECK} VALUES (?, ?, ?, ?)", (table, total, counts.get(table, (0, 0))[1], os.path.abspath(lava_path)))
+                    database.execute(f"INSERT INTO {CHECK} VALUES (?, ?, ?, ?)", (table, total, counts.get(table, (0, 0))[1], os.path.abspath(lava_path)))
     finally:
-        db.close()
+        database.close()
         report.close()
     total = sum(count[1] for count in counts.values())
     print(f"  ALEAPP: zaimportowano {total} wierszy z {len(counts)} tabel; pozostałe tabele są w {lava_path}")

@@ -78,7 +78,6 @@ def answer(case, question, history, rules, endpoint, model, options, emit, perio
 
 
 def shown_images(case, text):
-    """Dopisuje pliki zdjęć wymienionych w odpowiedzi, żeby czat mógł je pokazać (linie „@@obraz {json}”)."""
     phones = [phone for phone in case["phones"] if phone.get("db_path") and os.path.exists(phone["db_path"]) and records.ready(phone["db_path"])]
     wanted = []
     for line in text.split("\n"):

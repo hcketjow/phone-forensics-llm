@@ -40,6 +40,11 @@ nową wersję bazy `data.db` wraz z kopiami katalogów `Photos` i `Voices`, jeś
 
 Dostępne są przełączniki `--skip-images`, `--skip-transcription` i `--skip-translation`.
 
+Na Linuksie pipeline uruchamia też ALEAPP (wymaga programów `aleapp` i `unshare`, można go wyłączyć przez `--skip-aleapp`).
+Wiadomości, połączenia, kontakty, konta i historię przeglądania czytają wtedy dwa niezależne narzędzia: nasze adaptery i ALEAPP.
+Tabela `dane_zgodnosc_aleapp` pokazuje, ile rekordów znalazły oba, ile tylko adapter, a ile tylko ALEAPP.
+W GUI wiadomość potwierdzona przez oba źródła ma dopisek „potwierdzone przez ALEAPP”.
+
 ## Agenci LLM
 
 Zamiast ręcznie wskazywać tabele i kolumny, agenci sami przeszukują wszystkie tabele skopiowane
@@ -72,7 +77,9 @@ python src/agents.py "/ścieżka/do/data.db" --skip-tables       # ponownie tylk
 Przebieg jednego etapu (`--skip-tables` albo `--skip-texts`) zastępuje tylko wyniki tego etapu;
 wyniki drugiego zostają w tabeli.
 
-W pipeline to krok `[5/5]` (`--skip-agents`, `--agents lokalizacje,osoby,...`; domyślnie wszyscy).
+Agenci nie uruchamiają się domyślnie w pipeline. Włącz ich flagą `--with-agents`
+(opcjonalnie wybierz zakres przez `--agents lokalizacje,osoby,...`) albo uruchom osobno
+przez `src/agents.py`.
 
 Przebieg:
 
@@ -138,15 +145,6 @@ telefon ma wykryte współrzędne, numery lub e-maile, jest oceniana od nowa. De
 Etapy 5–7 można przeliczyć bez modelu: `python src/agent_clusters.py data.db`,
 `python src/agent_coverage.py data.db`.
 
-### Naprawa istniejących baz (bez ponownej ekstrakcji)
-
-```bash
-python src/fix_databases.py data.db [data.db ...]
-```
-
-Poprawia daty Chrome, fałszywe pozycje chipu GPS, SMS-y zapisane wśród połączeń i nazwy kontaktów WhatsAppa (LID).
-Zmienia bazę w miejscu (zrób kopię); można uruchamiać wielokrotnie.
-
 Domyślnie cały flow liczy na GPU: Whisper i analiza zdjęć (CUDA), a tłumaczenie i agenci ładują
 cały model Ollamy do VRAM (`--num-gpu 99`, kontekst 4096). Na RTX 4060 8 GB to ok. 1,5× szybciej niż
 automatyczny podział GPU/CPU. Gdy model się nie zmieści (np. inna aplikacja zajmie VRAM), klient sam
@@ -206,7 +204,8 @@ z biblioteki standardowej Pythona i lokalnej Ollamy.
   odmianie, dzień, pora dnia) odpowiada kod z bazy, w czasie lokalnym telefonu. Streszczenia powstają z całej rozmowy czytanej partiami.
   Groźby: Bielik ocenia każdą wiadomość, kod wypisuje wskazane dosłownie z autorem (oceny w `data/app/assessments.db`).
   Miejsca: kod oddziela odczyty położenia od wyszukiwań, tras i podpowiedzi. Wszystkie odpowiedzi czytają wspólne tabele `dane_*` (`src/unified.py`, `src/gui/records.py`). Pozostałe obsługuje RAG (`src/gui/rag.py`): wyszukanie w indeksie
-  sprawy po znaczeniu i słowach, jedno zapytanie do Bielika, a kod usuwa zdania bez cytatu w oryginale. Schemat: `docs/jak_dziala_system.html`, szczegóły: `docs/przeplyw_danych.html`.
+  sprawy po znaczeniu i słowach, jedno zapytanie do Bielika, a kod usuwa zdania
+  bez cytatu w oryginale. Opis systemu i przepływu danych: `docs/phone_forensics.html`.
 
 **Embeddingi i klastrowanie** (wymaga `ollama pull bge-m3`; liczone na CPU, żeby nie wypychać Bielika z GPU,
 wektory w `data/app/embeddings.db`):

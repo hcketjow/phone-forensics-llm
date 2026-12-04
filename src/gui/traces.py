@@ -32,8 +32,8 @@ def change_line(row, phone, tools):
 
 
 def reaction_line(row, phone, tools):
-    on = f"„{analysis.clip(row['tresc'], 200)}”" if row["tresc"] else "[załącznik]"
-    return f"{moment(row['time_utc'], tools)[:16]}: {author(row, phone, tools)} – reakcja {row['reakcja'] or 'cofnięta'} na wiadomość {on}"
+    target = f"„{analysis.clip(row['tresc'], 200)}”" if row["tresc"] else "[załącznik]"
+    return f"{moment(row['time_utc'], tools)[:16]}: {author(row, phone, tools)} – reakcja {row['reakcja'] or 'cofnięta'} na wiadomość {target}"
 
 
 def merged(entries):

@@ -35,8 +35,8 @@ from contact_names import assign_contact_names
 from file_times import correct_file_times
 from geo import plausible_point, zone_reference
 from timeutil import to_utc, webkit_to_utc
-from transcription import run as transcribe
-from translation import TlumaczLLM, translate_table
+from transcription import Transcriber
+from translation import TRANSLATED_COLUMNS, Translator
 
 
 def text_or_bytes(raw):
@@ -47,13 +47,13 @@ def text_or_bytes(raw):
 
 
 def connect(database_path):
-    database_connection = sqlite3.connect(database_path, timeout=30)
-    database_connection.text_factory = text_or_bytes
+    connection = sqlite3.connect(database_path, timeout=30)
+    connection.text_factory = text_or_bytes
     for collation_name in ANDROID_COLLATIONS:
-        database_connection.create_collation(
+        connection.create_collation(
             collation_name, lambda left_value, right_value: (left_value > right_value) - (left_value < right_value)
         )
-    return database_connection
+    return connection
 
 
 def app_from_path(file_path):
@@ -73,13 +73,13 @@ def category_of(mime_type):
 class Collector:
     def __init__(self, extraction_dir, output_path, raw_path):
         self.extraction_dir, self.output_path = extraction_dir, output_path
-        self.db = connect(output_path)
-        self.db.execute("ATTACH DATABASE ? AS raw", (raw_path,))
-        self.db.execute("CREATE TABLE files (path TEXT, size INTEGER, mime_type TEXT, app TEXT, category TEXT)")
-        self.db.execute("CREATE TABLE sources (copy_table TEXT, db_file TEXT, app TEXT, original_table TEXT, "
-                        "records INTEGER, error TEXT, recovered_rows INTEGER)")
+        self.database = connect(output_path)
+        self.database.execute("ATTACH DATABASE ? AS raw", (raw_path,))
+        self.database.execute("CREATE TABLE files (path TEXT, size INTEGER, mime_type TEXT, app TEXT, category TEXT)")
+        self.database.execute("CREATE TABLE sources (copy_table TEXT, db_file TEXT, app TEXT, original_table TEXT, "
+                              "records INTEGER, error TEXT, recovered_rows INTEGER)")
         self.has_pre = False
-        self.db.execute("CREATE TABLE device_info (key TEXT, value TEXT, source TEXT)")
+        self.database.execute("CREATE TABLE device_info (key TEXT, value TEXT, source TEXT)")
 
     def run(self):
         print("Reading from:", self.extraction_dir)
@@ -90,8 +90,8 @@ class Collector:
                 if not os.path.islink(path):
                     self.add_file(path)
         self.create_views()
-        self.db.commit()
-        self.db.close()
+        self.database.commit()
+        self.database.close()
 
     def add_file(self, path):
         try:
@@ -101,88 +101,88 @@ class Collector:
             print("Skipped:", error)
             return
         app, category = app_from_path(path), category_of(mime_type)
-        self.db.execute("INSERT INTO files VALUES (?, ?, ?, ?, ?)", (path, size, mime_type, app, category))
+        self.database.execute("INSERT INTO files VALUES (?, ?, ?, ?, ?)", (path, size, mime_type, app, category))
         if category == "databases" and not path.endswith(SQLITE_SIDECARS):
             self.copy_database(path, app)
             print("Database:", path)
 
     def add_source(self, copy_table, path, app, original, records, error, recovered=None):
-        self.db.execute("INSERT INTO sources VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        (copy_table, path, app, original, records, error, recovered))
+        self.database.execute("INSERT INTO sources VALUES (?, ?, ?, ?, ?, ?, ?)",
+                              (copy_table, path, app, original, records, error, recovered))
 
     def free_name(self, name):
         candidate, number = name, 2
-        while self.db.execute("SELECT 1 FROM raw.sqlite_master WHERE name = ?", (candidate,)).fetchone():
+        while self.database.execute("SELECT 1 FROM raw.sqlite_master WHERE name = ?", (candidate,)).fetchone():
             candidate, number = f"{name}_{number}", number + 1
         return candidate
 
     def copy_database(self, path, app):
         if os.path.basename(path) in TECHNICAL_FILES:
             return self.add_source(None, path, app, None, None, "technical database – skipped")
-        with tempfile.TemporaryDirectory() as tmp:
-            copy = os.path.join(tmp, "copy.db")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            copy = os.path.join(temp_dir, "copy.db")
             shutil.copy(path, copy)
             has_wal = os.path.exists(path + "-wal")
             if has_wal:
                 shutil.copy(path + "-wal", copy + "-wal")
-                shutil.copyfile(path, os.path.join(tmp, "pre.db"))
+                shutil.copyfile(path, os.path.join(temp_dir, "pre.db"))
             try:
-                self.db.execute("ATTACH DATABASE ? AS src", (copy,))
-                tables = [row[0] for row in self.db.execute(
+                self.database.execute("ATTACH DATABASE ? AS src", (copy,))
+                tables = [row[0] for row in self.database.execute(
                     "SELECT name FROM src.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
             except sqlite3.Error as error:
                 self.add_source(None, path, app, None, None, str(error))
                 try:
-                    self.db.execute("DETACH DATABASE src")
+                    self.database.execute("DETACH DATABASE src")
                 except sqlite3.Error:
                     pass
                 return
             self.has_pre = False
             if has_wal:
                 try:
-                    self.db.execute("ATTACH DATABASE ? AS pre", (os.path.join(tmp, "pre.db"),))
-                    self.db.execute("SELECT COUNT(*) FROM pre.sqlite_master").fetchone()
+                    self.database.execute("ATTACH DATABASE ? AS pre", (os.path.join(temp_dir, "pre.db"),))
+                    self.database.execute("SELECT COUNT(*) FROM pre.sqlite_master").fetchone()
                     self.has_pre = True
                 except sqlite3.Error:
                     pass
             for table in tables:
                 self.copy_table(path, app, table)
-            self.db.commit()
-            self.db.execute("DETACH DATABASE src")
+            self.database.commit()
+            self.database.execute("DETACH DATABASE src")
             if self.has_pre:
-                self.db.execute("DETACH DATABASE pre")
+                self.database.execute("DETACH DATABASE pre")
                 self.has_pre = False
 
     def pre_wal_records(self, table):
         if not self.has_pre:
             return 0
         try:
-            if not self.db.execute("SELECT 1 FROM pre.sqlite_master WHERE type = 'table' AND name = ?",
-                                   (table,)).fetchone():
+            if not self.database.execute("SELECT 1 FROM pre.sqlite_master WHERE type = 'table' AND name = ?",
+                                         (table,)).fetchone():
                 return 0
-            return self.db.execute(f'SELECT COUNT(*) FROM pre."{table}"').fetchone()[0]
+            return self.database.execute(f'SELECT COUNT(*) FROM pre."{table}"').fetchone()[0]
         except sqlite3.Error:
             return 0
 
     def copy_table(self, path, app, table):
-        if table == "android_metadata" and not self.db.execute(
+        if table == "android_metadata" and not self.database.execute(
                 "SELECT 1 FROM device_info WHERE key = 'language'").fetchone():
-            language = self.db.execute("SELECT locale FROM src.android_metadata").fetchone()
+            language = self.database.execute("SELECT locale FROM src.android_metadata").fetchone()
             if language:
-                self.db.execute("INSERT INTO device_info VALUES ('language', ?, ?)", (language[0], path))
+                self.database.execute("INSERT INTO device_info VALUES ('language', ?, ?)", (language[0], path))
         if table in TECHNICAL_TABLES:
             return self.add_source(None, path, app, table, None, "technical table – skipped")
         try:
-            records = self.db.execute(f'SELECT COUNT(*) FROM src."{table}"').fetchone()[0]
+            records = self.database.execute(f'SELECT COUNT(*) FROM src."{table}"').fetchone()[0]
             if records == 0 and not self.pre_wal_records(table):
                 return self.add_source(None, path, app, table, 0, None)
             new = self.free_name(re.sub(r"\W", "_", f"{app or 'system'}__{os.path.basename(path)}__{table}"))
-            self.db.execute(f'CREATE TABLE raw."{new}" AS SELECT * FROM src."{table}"')
+            self.database.execute(f'CREATE TABLE raw."{new}" AS SELECT * FROM src."{table}"')
             recovered = None
             if self.pre_wal_records(table):
                 try:
-                    recovered = self.db.execute(f'INSERT INTO raw."{new}" SELECT * FROM pre."{table}" '
-                                                f'EXCEPT SELECT * FROM raw."{new}"').rowcount
+                    recovered = self.database.execute(f'INSERT INTO raw."{new}" SELECT * FROM pre."{table}" '
+                                                      f'EXCEPT SELECT * FROM raw."{new}"').rowcount
                 except sqlite3.Error as error:
                     print(f"  pre-WAL rows of {table} not merged: {error}")
             if recovered:
@@ -193,10 +193,10 @@ class Collector:
 
     def create_views(self):
         for category in list(CATEGORIES) + ["other"]:
-            self.db.execute(f"CREATE VIEW {category} AS SELECT * FROM files WHERE category = '{category}'")
-        self.db.execute("""CREATE VIEW voice_notes AS SELECT * FROM files WHERE category = 'audio'
+            self.database.execute(f"CREATE VIEW {category} AS SELECT * FROM files WHERE category = '{category}'")
+        self.database.execute("""CREATE VIEW voice_notes AS SELECT * FROM files WHERE category = 'audio'
             AND (path LIKE '%Voice Notes%' OR path LIKE '%/PTT-%' OR path LIKE '%Telegram Audio%')""")
-        self.db.execute("""CREATE VIEW apps_with_data AS SELECT app, COUNT(DISTINCT db_file) AS databases,
+        self.database.execute("""CREATE VIEW apps_with_data AS SELECT app, COUNT(DISTINCT db_file) AS databases,
             COUNT(copy_table) AS tables, SUM(records) AS records
             FROM sources WHERE records > 0 GROUP BY app ORDER BY records DESC""")
 
@@ -311,31 +311,31 @@ def is_user_media(path):
 
 def export_copy(path, folder, used):
     os.makedirs(folder, exist_ok=True)
-    stem, ext = os.path.splitext(os.path.basename(path))
-    name, number = stem + ext, 2
+    stem, extension = os.path.splitext(os.path.basename(path))
+    name, number = stem + extension, 2
     while name in used:
-        name, number = f"{stem}_{number}{ext}", number + 1
+        name, number = f"{stem}_{number}{extension}", number + 1
     used.add(name)
     target = os.path.join(folder, name)
     shutil.copyfile(path, target)
-    stat = os.stat(path)
-    os.utime(target, (stat.st_atime, stat.st_mtime))
+    file_stat = os.stat(path)
+    os.utime(target, (file_stat.st_atime, file_stat.st_mtime))
     return target
 
 
 class Merger:
     def __init__(self, path, raw_path=None, export_dir=None):
         self.export_dir = export_dir
-        self.db, self.source_schema = connect(path), "main"
+        self.database, self.source_schema = connect(path), "main"
         if raw_path:
-            self.db.execute("ATTACH DATABASE ? AS raw", (raw_path,))
+            self.database.execute("ATTACH DATABASE ? AS raw", (raw_path,))
             self.source_schema = "raw"
-        self.db.create_function("utc", 1, to_utc, deterministic=True)
-        self.db.create_function("webkit_utc", 1, webkit_to_utc, deterministic=True)
-        self.db.execute("CREATE INDEX IF NOT EXISTS files_path ON files (path)")
+        self.database.create_function("utc", 1, to_utc, deterministic=True)
+        self.database.create_function("webkit_utc", 1, webkit_to_utc, deterministic=True)
+        self.database.execute("CREATE INDEX IF NOT EXISTS files_path ON files (path)")
         for table, columns in TABLES.items():
-            self.db.execute(f"DROP TABLE IF EXISTS {table}")
-            self.db.execute(f"CREATE TABLE {table} ({columns})")
+            self.database.execute(f"DROP TABLE IF EXISTS {table}")
+            self.database.execute(f"CREATE TABLE {table} ({columns})")
         self.used = {}
         self._record_ids = {}
 
@@ -366,13 +366,13 @@ class Merger:
             step()
         prefix = self.extraction_prefix().replace("'", "''")
         for view, sql in VIEWS.items():
-            self.db.execute(f"DROP VIEW IF EXISTS {view}")
-            self.db.execute(f"CREATE VIEW {view} AS {sql.replace('{prefix}', prefix)}")
-        self.db.commit()
+            self.database.execute(f"DROP VIEW IF EXISTS {view}")
+            self.database.execute(f"CREATE VIEW {view} AS {sql.replace('{prefix}', prefix)}")
+        self.database.commit()
         print("\nCommon tables:")
         for table in TABLES:
-            print(f"  {table:25} {self.db.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]}")
-        self.db.close()
+            print(f"  {table:25} {self.database.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]}")
+        self.database.close()
 
     def record_id(self, copy):
         if copy not in self._record_ids:
@@ -380,7 +380,7 @@ class Merger:
             if not copy.startswith("missing_"):
                 columns = self.columns(copy)
                 for candidate in ("_id", "id"):
-                    if candidate in columns and self.db.execute(
+                    if candidate in columns and self.database.execute(
                             f'SELECT COUNT(DISTINCT "{candidate}") = COUNT(*) FROM {self.source_schema}."{copy}"').fetchone()[0]:
                         choice = candidate
                         break
@@ -388,35 +388,35 @@ class Merger:
         return self._record_ids[copy]
 
     def columns(self, copy):
-        return [row[1] for row in self.db.execute(f'PRAGMA {self.source_schema}.table_info("{copy}")')]
+        return [row[1] for row in self.database.execute(f'PRAGMA {self.source_schema}.table_info("{copy}")')]
 
     def extraction_prefix(self):
-        paths = [row[0] for row in self.db.execute("SELECT path FROM files")]
+        paths = [row[0] for row in self.database.execute("SELECT path FROM files")]
         return os.path.commonpath(paths).rstrip("/") + "/" if paths else ""
 
     def one(self, sql, *params):
-        row = self.db.execute(sql, params).fetchone()
+        row = self.database.execute(sql, params).fetchone()
         return row[0] if row else None
 
     def copies(self, original_table, files):
-        return [(copy_table, db_file, app) for copy_table, db_file, app in self.db.execute(
+        return [(copy_table, db_file, app) for copy_table, db_file, app in self.database.execute(
             "SELECT copy_table, db_file, app FROM sources WHERE copy_table IS NOT NULL AND original_table = ?",
             (original_table,)) if os.path.basename(db_file) in files]
 
     def copy_from_file(self, db_file, table):
         name = table.table if isinstance(table, OptionalTable) else table
-        row = self.db.execute("SELECT copy_table FROM sources WHERE db_file = ? AND original_table = ? "
-                              "AND copy_table IS NOT NULL", (db_file, name)).fetchone()
+        row = self.database.execute("SELECT copy_table FROM sources WHERE db_file = ? AND original_table = ? "
+                                    "AND copy_table IS NOT NULL", (db_file, name)).fetchone()
         if row:
             return row[0]
         if isinstance(table, OptionalTable):
-            self.db.execute(f"CREATE TEMP TABLE IF NOT EXISTS missing_{name} ({table.columns})")
+            self.database.execute(f"CREATE TEMP TABLE IF NOT EXISTS missing_{name} ({table.columns})")
             return f"missing_{name}"
         return None
 
     def execute(self, description, sql):
         try:
-            print(f"  {description:45} {self.db.execute(sql).rowcount} records")
+            print(f"  {description:45} {self.database.execute(sql).rowcount} records")
         except sqlite3.Error as error:
             print(f"  {description:45} ERROR: {error}")
 
@@ -447,14 +447,14 @@ class Merger:
 
     def fill_app_names_and_media(self):
         for table in ("app_usage", "permission_access"):
-            updated = self.db.execute(f"""UPDATE {table} SET app_name = a.name FROM installed_apps a
+            updated = self.database.execute(f"""UPDATE {table} SET app_name = a.name FROM installed_apps a
                                     WHERE a.package = {table}.package AND a.name IS NOT NULL""").rowcount
             print(f"  {table + ' – app names':45} {updated} records")
         self.match_files("media", "device_path", "path_in_extraction")
 
     def collect_remaining(self):
         skipped, counts = 0, {"events": 0, "settings": 0, "app_data": 0}
-        for copy, app, db_file, original, records, kind, time_col, used_in in self.db.execute(
+        for copy, app, db_file, original, records, kind, time_col, used_in in self.database.execute(
                 "SELECT copy_table, app, db_file, original_table, records, kind, time_column, used_in "
                 "FROM table_catalog").fetchall():
             if kind.startswith("full-text") and not original.lower().endswith("_content"):
@@ -462,7 +462,7 @@ class Merger:
                 continue
             source, columns = f"{os.path.basename(db_file)} / {original}", self.columns(copy)
             key = next((column for column in columns if column.lower() in ("key", "name")), None)
-            for record_id, *values in self.db.execute(f'SELECT {self.record_id(copy)}, * FROM {self.source_schema}."{copy}"'):
+            for record_id, *values in self.database.execute(f'SELECT {self.record_id(copy)}, * FROM {self.source_schema}."{copy}"'):
                 record, artifact = dict(zip(columns, values)), f"{copy}:{record_id}"
                 if kind.startswith("key-value"):
                     rest = {column_name: to_json_value(value) for column_name, value in record.items() if column_name != key}
@@ -476,7 +476,7 @@ class Merger:
                 else:
                     table, row = "app_data", (app, source, kind, used_in, record_summary(record),
                                               record_json(record), artifact)
-                self.db.execute(f"INSERT INTO {table} VALUES ({', '.join('?' * len(row))})", row)
+                self.database.execute(f"INSERT INTO {table} VALUES ({', '.join('?' * len(row))})", row)
                 counts[table] += 1
         total = self.one("SELECT COALESCE(SUM(records), 0) FROM table_catalog")
         for table, count in counts.items():
@@ -486,35 +486,35 @@ class Merger:
               f"{total} = {sum(counts.values())} + {skipped} -> {status}")
 
     def catalog_tables(self):
-        for copy, app, db_file, original, records in self.db.execute(
+        for copy, app, db_file, original, records in self.database.execute(
                 "SELECT copy_table, app, db_file, original_table, records FROM sources "
                 "WHERE copy_table IS NOT NULL").fetchall():
             columns = self.columns(copy)
             best, best_key = (None, 0, None, None), (False, 0)
             for column in columns:
                 if any(word in column.lower() for word in TIME_WORDS):
-                    count, oldest, newest = self.db.execute(
+                    count, oldest, newest = self.database.execute(
                         f'SELECT COUNT(utc("{column}")), MIN(utc("{column}")), MAX(utc("{column}")) FROM "{copy}"').fetchone()
                     key = ("expir" not in column.lower(), count)
                     if count and key > best_key:
                         best, best_key = (column, count, oldest, newest), key
-            self.db.execute("INSERT INTO table_catalog VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+            self.database.execute("INSERT INTO table_catalog VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
                 copy, app, db_file, original, records, ", ".join(columns),
                 table_kind(original, columns, best[0]), best[0], best[2], best[3],
                 ", ".join(sorted(self.used.get(copy, ())))))
-        with_time, merged = self.db.execute(
+        with_time, merged = self.database.execute(
             "SELECT SUM(oldest_utc IS NOT NULL), SUM(used_in != '') FROM table_catalog").fetchone()
         print(f"  {'tables with a time range':45} {with_time}")
         print(f"  {'tables used in common tables':45} {merged}")
 
     def installed_apps(self):
-        for (path,) in self.db.execute("SELECT path FROM files WHERE path LIKE '%/system/packages.list'").fetchall():
+        for (path,) in self.database.execute("SELECT path FROM files WHERE path LIKE '%/system/packages.list'").fetchall():
             try:
                 with open(path, encoding="utf-8", errors="replace") as packages_file:
                     for fields in (line.split() for line in packages_file):
                         if len(fields) >= 2:
-                            self.db.execute("INSERT INTO installed_apps (package, uid, source_file) VALUES (?, ?, ?)",
-                                            (fields[0], fields[1], path))
+                            self.database.execute("INSERT INTO installed_apps (package, uid, source_file) VALUES (?, ?, ?)",
+                                                  (fields[0], fields[1], path))
             except OSError as error:
                 print(f"  packages.list: ERROR {error}")
         print(f"  {'packages.list':45} {self.one('SELECT COUNT(*) FROM installed_apps')} apps")
@@ -522,7 +522,7 @@ class Merger:
     def find_messengers(self):
         found = {package: "list" for package in MESSENGERS if self.one("SELECT 1 FROM files WHERE app = ?", package)}
         tables = {}
-        for app, table in self.db.execute("SELECT app, lower(original_table) FROM sources WHERE records > 0"):
+        for app, table in self.database.execute("SELECT app, lower(original_table) FROM sources WHERE records > 0"):
             tables.setdefault(app, set()).add(table)
         for app, names in tables.items():
             if app and names & MESSAGE_TABLES and names & CONVERSATION_TABLES:
@@ -533,34 +533,34 @@ class Merger:
                          "yes" if self.one("SELECT 1 FROM installed_apps WHERE package = ?", package)
                          else "no (leftover data)")
             records = self.one("SELECT COALESCE(SUM(records), 0) FROM sources WHERE app = ?", package)
-            self.db.execute("INSERT INTO messengers VALUES (?, ?, ?, ?, ?, ?)", (
+            self.database.execute("INSERT INTO messengers VALUES (?, ?, ?, ?, ?, ?)", (
                 package, MESSENGERS.get(package, package), how, installed,
                 self.one("SELECT COUNT(*) FROM files WHERE app = ?", package), records))
             print(f"  {MESSENGERS.get(package, package):30} detected by: {how:14} installed: {installed:22} "
                   f"records: {records}")
 
     def assign_contact_names(self):
-        for table, count in assign_contact_names(self.db).items():
+        for table, count in assign_contact_names(self.database).items():
             print(f"  {table:45} {count} records with a contact name")
 
     def match_files(self, table="messages", column="attachment", target="attachment_in_extraction"):
         by_name = {}
-        for (path,) in self.db.execute("SELECT path FROM files"):
+        for (path,) in self.database.execute("SELECT path FROM files"):
             by_name.setdefault(os.path.basename(path), []).append(path)
         missing = 0
-        for rowid, device_path in self.db.execute(
+        for rowid, device_path in self.database.execute(
                 f"SELECT rowid, {column} FROM {table} WHERE {column} IS NOT NULL").fetchall():
             candidates = by_name.get(os.path.basename(device_path), [])
             matches = ([candidate for candidate in candidates if candidate.endswith(device_path.lstrip("/"))]
                        or [candidate for candidate in candidates if candidate.endswith("/" + "/".join(device_path.split("/")[-2:]))])
             if matches:
-                self.db.execute(f"UPDATE {table} SET {target} = ? WHERE rowid = ?", (matches[0], rowid))
+                self.database.execute(f"UPDATE {table} SET {target} = ? WHERE rowid = ?", (matches[0], rowid))
             else:
                 missing += 1
         print(f"  {table + ' – no file in extraction':45} {missing}")
 
     def merge_locations(self):
-        for (copy, app) in self.db.execute(
+        for (copy, app) in self.database.execute(
                 "SELECT copy_table, app FROM sources WHERE copy_table IS NOT NULL").fetchall():
             columns = self.columns(copy)
             latitude, longitude = find_column(columns, LATITUDE), find_column(columns, LONGITUDE)
@@ -569,7 +569,7 @@ class Merger:
             time_col = next((column for column in columns if "time" in column.lower() or "date" in column.lower()), None)
             divisor = 1e7 if latitude.lower().endswith("e7") else 1e6 if latitude.lower().endswith("e6") else 1
             time_sql, rows = (f'"{time_col}"' if time_col else "NULL"), []
-            for record_id, latitude_value, longitude_value, time_value in self.db.execute(
+            for record_id, latitude_value, longitude_value, time_value in self.database.execute(
                     f'SELECT {self.record_id(copy)}, "{latitude}", "{longitude}", {time_sql} FROM "{copy}"'):
                 try:
                     latitude_value, longitude_value = float(latitude_value) / divisor, float(longitude_value) / divisor
@@ -578,8 +578,8 @@ class Merger:
                 if -90 <= latitude_value <= 90 and -180 <= longitude_value <= 180 and (latitude_value, longitude_value) != (0, 0):
                     rows.append((to_utc(time_value), latitude_value, longitude_value, app, time_col, None if time_value is None else str(time_value), f"{copy}:{record_id}"))
             if rows:
-                self.db.executemany("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, "
-                                    "raw_time, artifact) VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+                self.database.executemany("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, "
+                                          "raw_time, artifact) VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
                 self.mark_used(copy, "locations")
                 print(f"  {copy[:45]:45} {len(rows)} records (time from column: {time_col or 'none'})")
 
@@ -589,7 +589,7 @@ class Merger:
 
         timed_keys = set()
 
-        for path, app in self.db.execute(
+        for path, app in self.database.execute(
                 "SELECT path, app FROM files WHERE app = ? AND path LIKE '%/files/%.cs'",
                 (MAPS_PACKAGE,)).fetchall():
             try:
@@ -612,7 +612,7 @@ class Merger:
                     timed_keys.add((round(latitude, 5), round(longitude, 5)))
                 rows.append((to_utc(raw_time), latitude, longitude, app, "cache entry timestamp" if raw_time else None,
                              None if raw_time is None else str(raw_time), f"file:{path}@{offset}", place, source))
-            self.db.executemany(insert, rows)
+            self.database.executemany(insert, rows)
             if rows:
                 print(f"  {name[:45]:45} {len(rows)} records")
 
@@ -622,22 +622,22 @@ class Merger:
             for feature_id, latitude, longitude, place, offset in maps_storage_points(data):
                 if (round(latitude, 5), round(longitude, 5)) in timed_keys:
                     continue
-                cur = places.get(feature_id)
-                if cur is None or (cur[2] is None and place):
+                current = places.get(feature_id)
+                if current is None or (current[2] is None and place):
                     places[feature_id] = (latitude, longitude, place, f"{artifact_prefix}@{offset}")
 
-        for (copy,) in self.db.execute(
+        for (copy,) in self.database.execute(
                 "SELECT copy_table FROM sources WHERE copy_table IS NOT NULL AND app = ?",
                 (MAPS_PACKAGE,)).fetchall():
             places_before = len(places)
-            for record_id, *values in self.db.execute(f'SELECT {self.record_id(copy)}, * FROM {self.source_schema}."{copy}"'):
+            for record_id, *values in self.database.execute(f'SELECT {self.record_id(copy)}, * FROM {self.source_schema}."{copy}"'):
                 for value in values:
                     if isinstance(value, bytes) and len(value) > 32:
                         take(value, f"{copy}:{record_id}")
             if len(places) > places_before:
                 self.mark_used(copy, "locations")
 
-        for (path,) in self.db.execute(
+        for (path,) in self.database.execute(
                 "SELECT path FROM files WHERE app = ? AND path LIKE '%/files/%' "
                 "AND path NOT LIKE '%.cs' AND size BETWEEN 32 AND ?",
                 (MAPS_PACKAGE, MAPS_CACHE_MAX_BYTES)).fetchall():
@@ -647,7 +647,7 @@ class Merger:
             except OSError:
                 continue
 
-        self.db.executemany(insert, [
+        self.database.executemany(insert, [
             (None, latitude, longitude, MAPS_PACKAGE, None, None, artifact, place,
              "Google Maps – place cache (places shown or opened in Maps, not proof of a visit)")
             for latitude, longitude, place, artifact in places.values()])
@@ -658,7 +658,7 @@ class Merger:
         if getattr(self, "_tz", None):
             return self._tz
         self._tz = timezone.utc
-        for (path,) in self.db.execute("SELECT path FROM files WHERE path LIKE '%/property/persistent_properties'"):
+        for (path,) in self.database.execute("SELECT path FROM files WHERE path LIKE '%/property/persistent_properties'"):
             try:
                 with open(path, "rb") as properties_file:
                     match = re.search(rb"persist\.sys\.timezone[\x00-\x1f]{1,4}([A-Za-z_]+(?:/[A-Za-z_+\-]+)+)", properties_file.read())
@@ -681,11 +681,11 @@ class Merger:
 
     def merge_maps_routes(self):
         rows, seen = [], set()
-        for copy, app in self.db.execute(
+        for copy, app in self.database.execute(
                 "SELECT copy_table, app FROM sources WHERE copy_table IS NOT NULL AND app = ?",
                 (MAPS_PACKAGE,)).fetchall():
             found = 0
-            for record_id, *values in self.db.execute(f'SELECT {self.record_id(copy)}, * FROM {self.source_schema}."{copy}"'):
+            for record_id, *values in self.database.execute(f'SELECT {self.record_id(copy)}, * FROM {self.source_schema}."{copy}"'):
                 for value in values:
                     if not isinstance(value, bytes):
                         continue
@@ -707,8 +707,8 @@ class Merger:
                         found += 1
             if found:
                 self.mark_used(copy, "locations")
-        self.db.executemany("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, raw_time, "
-                            "artifact, place, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        self.database.executemany("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, raw_time, "
+                                  "artifact, place, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
         devices = sum(1 for row in rows if "device position" in row[8])
         print(f"  {'route waypoints':45} {len(rows)} records ({devices} device positions, "
               f"{sum(1 for row in rows if 'device position' in row[8] and row[0])} with time)")
@@ -716,24 +716,24 @@ class Merger:
     def merge_media_gps(self):
         insert = ("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, raw_time, "
                   "artifact, place, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        photos = self.db.execute("SELECT taken_utc, file_time_utc, app, name, latitude, longitude, artifact "
-                                 "FROM photos WHERE has_gps = 1").fetchall()
+        photos = self.database.execute("SELECT taken_utc, file_time_utc, app, name, latitude, longitude, artifact "
+                                       "FROM photos WHERE has_gps = 1").fetchall()
         for taken, file_time, app, name, latitude, longitude, artifact in photos:
-            self.db.execute(insert, (taken or file_time, latitude, longitude, app,
-                                     "EXIF DateTimeOriginal" if taken else "file modified", taken or file_time,
-                                     artifact, name, "Photo EXIF GPS"))
+            self.database.execute(insert, (taken or file_time, latitude, longitude, app,
+                                           "EXIF DateTimeOriginal" if taken else "file modified", taken or file_time,
+                                           artifact, name, "Photo EXIF GPS"))
         videos = 0
-        for path, app in self.db.execute("SELECT path, app FROM files WHERE category = 'videos'").fetchall():
+        for path, app in self.database.execute("SELECT path, app FROM files WHERE category = 'videos'").fetchall():
             if any(part in path.lower() for part in MEDIA_JUNK):
                 continue
             latitude, longitude = video_gps(path)
             if latitude is None:
                 continue
-            self.db.execute(insert, (file_mtime_utc(path), latitude, longitude, APP_NAMES.get(app) or media_app(path, app),
-                                     "file modified", None, "file:" + path, os.path.basename(path),
-                                     "Video GPS (MP4 ©xyz atom)"))
+            self.database.execute(insert, (file_mtime_utc(path), latitude, longitude, APP_NAMES.get(app) or media_app(path, app),
+                                           "file modified", None, "file:" + path, os.path.basename(path),
+                                           "Video GPS (MP4 ©xyz atom)"))
             videos += 1
-        media = self.db.execute("""INSERT INTO locations (time_utc, latitude, longitude, app, time_column,
+        media = self.database.execute("""INSERT INTO locations (time_utc, latitude, longitude, app, time_column,
                                     raw_time, artifact, place, source)
                                     SELECT COALESCE(taken_utc, added_utc), latitude, longitude, owner,
                                            CASE WHEN taken_utc IS NOT NULL THEN 'datetaken' ELSE 'date_added' END,
@@ -748,15 +748,15 @@ class Merger:
                   "artifact, place, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
         zone = self.device_timezone()
         reference = zone_reference(str(zone)) if zone is not timezone.utc else None
-        evidence = [(latitude, longitude) for latitude, longitude, source in self.db.execute(
+        evidence = [(latitude, longitude) for latitude, longitude, source in self.database.execute(
             "SELECT latitude, longitude, source FROM locations WHERE latitude IS NOT NULL")
             if location_reliability(source, None) in ("fizyczna", "aktywność użytkownika")]
         kept, rejected = 0, []
-        for (path,) in self.db.execute(
+        for (path,) in self.database.execute(
                 "SELECT path FROM files WHERE path LIKE '%/vendor/gps/mtkgps.dat'").fetchall():
             for latitude, longitude, offset in mtk_last_fix(path):
                 plausible, why = plausible_point(latitude, longitude, reference, evidence)
-                self.db.execute(insert, (
+                self.database.execute(insert, (
                     None, latitude, longitude, "system (GPS HAL)", None, None, f"file:{path}@{offset}",
                     "Ostatnia znana pozycja GPS (last known fix)" if plausible else "odrzucone trafienie dekodera",
                     "GPS HAL - MediaTek last known fix (data/vendor/gps/mtkgps.dat), bez znacznika czasu; " + why))
@@ -773,15 +773,15 @@ class Merger:
         insert = "INSERT INTO device_state VALUES (?, ?, ?, ?, ?)"
         zone = self.device_timezone()
         previous, repeats = None, []
-        for rowid, event in self.db.execute(
+        for rowid, event in self.database.execute(
                 "SELECT rowid, event FROM device_state WHERE event IN ('charger connected', 'charger disconnected') "
                 "ORDER BY time_utc, rowid").fetchall():
             if event == previous:
                 repeats.append((rowid,))
             previous = event
-        self.db.executemany("DELETE FROM device_state WHERE rowid = ?", repeats)
+        self.database.executemany("DELETE FROM device_state WHERE rowid = ?", repeats)
         print(f"  {'charging state changes (repeats removed)':45} {repeats and len(repeats) or 0} removed")
-        for (path,) in self.db.execute("SELECT path FROM files WHERE path LIKE '%/log/imscr/imscr.log%'").fetchall():
+        for (path,) in self.database.execute("SELECT path FROM files WHERE path LIKE '%/log/imscr/imscr.log%'").fetchall():
             try:
                 with open(path, encoding="utf-8", errors="replace") as log_file:
                     text = log_file.read()
@@ -790,26 +790,26 @@ class Merger:
                 print(f"  {os.path.basename(path):45} ERROR: {error}")
                 continue
             events = ims_log_events(text, modified.year, modified.month)
-            self.db.executemany(insert, [(self.local_to_utc(when), kind, details, "IMS log (Samsung)",
-                                          f"file:{path}:{line}") for when, kind, details, line in events])
+            self.database.executemany(insert, [(self.local_to_utc(when), kind, details, "IMS log (Samsung)",
+                                                f"file:{path}:{line}") for when, kind, details, line in events])
             print(f"  {os.path.basename(path):45} {len(events)} events")
         starts = []
-        for (path,) in self.db.execute("SELECT path FROM files WHERE path LIKE '%/com.sec.imsservice/files/%.log'"):
+        for (path,) in self.database.execute("SELECT path FROM files WHERE path LIKE '%/com.sec.imsservice/files/%.log'"):
             try:
                 with open(path, encoding="utf-8", errors="replace") as log_file:
                     starts += service_start_times(log_file.read())
             except OSError:
                 continue
         boots = cluster_times(starts)
-        self.db.executemany(insert, [(self.local_to_utc(boot_time), "phone started",
-                                      "IMS service created (once per boot)", "imsservice logs (Samsung)",
-                                      "files:com.sec.imsservice/files/*.log") for boot_time in boots])
+        self.database.executemany(insert, [(self.local_to_utc(boot_time), "phone started",
+                                            "IMS service created (once per boot)", "imsservice logs (Samsung)",
+                                            "files:com.sec.imsservice/files/*.log") for boot_time in boots])
         print(f"  {'phone start-ups (imsservice logs)':45} {len(boots)}")
 
     def merge_photos_and_voices(self):
         counts = {"photos": 0, "voices": 0, "exported photos": 0, "exported voices": 0}
         used = {}
-        for path, size, app, category in self.db.execute(
+        for path, size, app, category in self.database.execute(
                 "SELECT path, size, app, category FROM files WHERE category IN ('images', 'audio')").fetchall():
             name = os.path.basename(path)
             is_voice = category == "audio" and name.lower().endswith(VOICE_EXTENSIONS)
@@ -830,12 +830,12 @@ class Merger:
                 except OSError as error:
                     print(f"  export failed: {path}: {error}")
             if is_voice:
-                self.db.execute("INSERT INTO voices VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
+                self.database.execute("INSERT INTO voices VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
                     file_mtime_utc(path), source_app, name, path, size, audio_duration(path), exported,
                     "file:" + path))
             else:
                 latitude, longitude, taken = exif_gps(path) if source_app.startswith("Camera") else (None, None, None)
-                self.db.execute("INSERT INTO photos VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+                self.database.execute("INSERT INTO photos VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
                     file_mtime_utc(path), self.local_to_utc(taken) if taken else None, source_app, name, path, size, latitude, longitude, int(latitude is not None),
                     exported, "file:" + path))
             counts["voices" if is_voice else "photos"] += 1
@@ -843,20 +843,20 @@ class Merger:
             print(f"  {label:45} {count}")
 
     def correct_times(self):
-        corrected = correct_file_times(self.db)
+        corrected = correct_file_times(self.database)
         print(f"  {'file times shifted by the archive, corrected':45} {corrected}")
 
     def finalize_locations(self):
-        rows = self.db.execute("SELECT rowid, source, time_column FROM locations").fetchall()
-        self.db.executemany("UPDATE locations SET reliability = ? WHERE rowid = ?",
-                            [(location_reliability(source, tcol), record_id) for record_id, source, tcol in rows])
-        tiers = self.db.execute("SELECT reliability, COUNT(*) FROM locations GROUP BY reliability").fetchall()
+        rows = self.database.execute("SELECT rowid, source, time_column FROM locations").fetchall()
+        self.database.executemany("UPDATE locations SET reliability = ? WHERE rowid = ?",
+                                  [(location_reliability(source, time_column), record_id) for record_id, source, time_column in rows])
+        tiers = self.database.execute("SELECT reliability, COUNT(*) FROM locations GROUP BY reliability").fetchall()
         for tier, count in sorted(tiers, key=lambda entry: -entry[1]):
             print(f"  {tier or 'brak':45} {count}")
         if reverse_geocoder is None:
             print("  reverse_geocoder not installed - locality skipped (pip install reverse_geocoder)")
             return
-        coords = self.db.execute(
+        coords = self.database.execute(
             "SELECT rowid, latitude, longitude FROM locations WHERE latitude IS NOT NULL").fetchall()
         if not coords:
             return
@@ -865,12 +865,12 @@ class Merger:
         for (record_id, _, _), place in zip(coords, results):
             parts = [place.get("name"), place.get("admin2"), place.get("cc")]
             updates.append((", ".join(part for part in parts if part), record_id))
-        self.db.executemany("UPDATE locations SET locality = ? WHERE rowid = ?", updates)
+        self.database.executemany("UPDATE locations SET locality = ? WHERE rowid = ?", updates)
         print(f"  {'locality (offline reverse geocoding)':45} {len(updates)}")
 
     def merge_bluetooth(self):
-        self.db.execute("DELETE FROM device_info WHERE key LIKE 'bluetooth_%'")
-        for (path,) in self.db.execute("SELECT path FROM files WHERE path LIKE '%/bt_config.conf'").fetchall():
+        self.database.execute("DELETE FROM device_info WHERE key LIKE 'bluetooth_%'")
+        for (path,) in self.database.execute("SELECT path FROM files WHERE path LIKE '%/bt_config.conf'").fetchall():
             config = configparser.ConfigParser(strict=False, interpolation=None)
             config.optionxform = lambda optionstr: optionstr
             try:
@@ -885,9 +885,9 @@ class Merger:
                 if section == "Adapter":
                     for key, name in (("Address", "bluetooth_phone_address"), ("Name", "bluetooth_phone_name")):
                         if key in fields:
-                            self.db.execute("INSERT INTO device_info VALUES (?, ?, ?)", (name, fields[key], path))
+                            self.database.execute("INSERT INTO device_info VALUES (?, ?, ?)", (name, fields[key], path))
                 elif re.fullmatch(r"[0-9a-f]{2}([:-][0-9a-f]{2}){5}", section, re.IGNORECASE):
-                    self.db.execute("INSERT INTO bluetooth_devices VALUES (?, ?, ?, ?, ?, ?, ?)", (
+                    self.database.execute("INSERT INTO bluetooth_devices VALUES (?, ?, ?, ?, ?, ?, ?)", (
                         section, fields.get("Name"), to_utc(fields.get("Timestamp")), fields.get("DevClass"),
                         fields.get("DevType"), json.dumps(fields, ensure_ascii=False), path))
                     devices += 1
@@ -905,15 +905,15 @@ def extract(extraction, results=RESULTS_DIR, no_media=False):
     run_dir = os.path.join(results, f"{extraction_name(extraction)}_{datetime.now():%Y-%m-%d_%H%M%S}")
     os.makedirs(run_dir)
     database_path = os.path.join(run_dir, "data.db")
-    with tempfile.TemporaryDirectory() as tmp:
-        raw = os.path.join(tmp, "raw.db")
+    with tempfile.TemporaryDirectory() as temp_dir:
+        raw = os.path.join(temp_dir, "raw.db")
         Collector(extraction, database_path, raw).run()
         Merger(database_path, raw, None if no_media else run_dir).run()
     return run_dir, database_path
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description="Kopiuje dane z ekstrakcji telefonu do jednej bazy data.db")
     parser.add_argument("extraction", nargs="?", default=EXTRACTION_DIR,
                         help="folder with the unpacked file-system extraction (default: %(default)s)")
     parser.add_argument("--results", default=RESULTS_DIR, help="where the run folder is created (default: %(default)s)")
@@ -928,16 +928,15 @@ def main():
     run_dir, path = extract(args.extraction, args.results, args.no_media)
     if args.transcribe:
         print("\nTranscription (Whisper):")
-        transcribe(path)
+        Transcriber(path).run()
     if args.translate:
         print("\nTranslation (Bielik via Ollama):")
-        translator = TlumaczLLM()
-        database_connection = sqlite3.connect(path)
-        translate_table(database_connection, translator, "messages", "body")
-        translate_table(database_connection, translator, "transcriptions", "text")
-        translate_table(database_connection, translator, "image_analysis", "description")
-        database_connection.commit()
-        database_connection.close()
+        translator = Translator()
+        connection = sqlite3.connect(path)
+        for table, column in TRANSLATED_COLUMNS:
+            translator.translate_table(connection, table, column)
+        connection.commit()
+        connection.close()
     print("\nResult:", run_dir)
 
 

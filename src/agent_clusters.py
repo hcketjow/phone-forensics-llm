@@ -39,7 +39,7 @@ def identity_keys(phone=None, email=None, handle=None):
     keys = set()
     for value in (phone, handle):
         if value and (key := phone_key(value)) and (value == phone or "@s.whatsapp.net" in str(value)
-                                                     or re.fullmatch(r"\+?[\d\s\-()]+", str(value))):
+                                                    or re.fullmatch(r"\+?[\d\s\-()]+", str(value))):
             keys.add(key)
     if email:
         keys.add(f"mail:{str(email).strip().casefold()}")
@@ -70,13 +70,13 @@ class UnionFind:
         self.parent[self.find(first)] = self.find(second)
 
 
-def cluster_places(db):
+def cluster_places(database):
     table = DOMAINS["lokalizacje"].table
-    if not table_exists(db, table):
+    if not table_exists(database, table):
         return 0
-    ensure_column(db, table, "cluster_id", "INTEGER")
-    rows = db.execute(f"SELECT rowid, time_utc, latitude, longitude, place, address, reliability, found_by, source "
-                      f"FROM {table}").fetchall()
+    ensure_column(database, table, "cluster_id", "INTEGER")
+    rows = database.execute(f"SELECT rowid, time_utc, latitude, longitude, place, address, reliability, found_by, source "
+                            f"FROM {table}").fetchall()
     with_coords = [row for row in rows if row[2] is not None and row[3] is not None]
     groups = UnionFind()
     if with_coords:
@@ -99,8 +99,8 @@ def cluster_places(db):
     clusters = {}
     for row in rows:
         clusters.setdefault(groups.find(row[0]), []).append(row)
-    db.execute(f"DROP TABLE IF EXISTS {PLACES_TABLE}")
-    db.execute(f"""CREATE TABLE {PLACES_TABLE} (id INTEGER PRIMARY KEY, label, latitude REAL, longitude REAL,
+    database.execute(f"DROP TABLE IF EXISTS {PLACES_TABLE}")
+    database.execute(f"""CREATE TABLE {PLACES_TABLE} (id INTEGER PRIMARY KEY, label, latitude REAL, longitude REAL,
         records INTEGER, days INTEGER, first_utc, last_utc, names, reliability, sources)""")
     rank = {"wysoka": 0, "średnia": 1, "niska": 2}
     ordered = sorted(clusters.values(), key=lambda members: -len(members))
@@ -111,24 +111,24 @@ def cluster_places(db):
         latitude = round(float(numpy.mean([point[0] for point in coords])), 6) if coords else None
         longitude = round(float(numpy.mean([point[1] for point in coords])), 6) if coords else None
         label = names.most_common(1)[0][0] if names else f"punkt {latitude:.4f}, {longitude:.4f}"
-        db.execute(f"INSERT INTO {PLACES_TABLE} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+        database.execute(f"INSERT INTO {PLACES_TABLE} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
             number, label, latitude, longitude, len(members), len({time[:10] for time in times}),
             times[0] if times else None, times[-1] if times else None,
             " | ".join(name for name, _ in names.most_common(5)),
             min((row[6] for row in members), key=lambda value: rank.get(value, 3)),
             " | ".join(sorted({row[8] for row in members if row[8]})[:5])))
-        db.executemany(f"UPDATE {table} SET cluster_id = ? WHERE rowid = ?", [(number, row[0]) for row in members])
+        database.executemany(f"UPDATE {table} SET cluster_id = ? WHERE rowid = ?", [(number, row[0]) for row in members])
     return len(ordered)
 
 
-def cluster_identities(db):
+def cluster_identities(database):
     people, accounts = DOMAINS["osoby"].table, DOMAINS["konta"].table
     groups, names_of, entries = UnionFind(), {}, []
-    if table_exists(db, people):
-        for rowid, name, phone, email, handle in db.execute(f"SELECT rowid, name, phone, email, handle FROM {people}"):
+    if table_exists(database, people):
+        for rowid, name, phone, email, handle in database.execute(f"SELECT rowid, name, phone, email, handle FROM {people}"):
             entries.append((people, rowid, name, identity_keys(phone, email, handle)))
-    if table_exists(db, accounts):
-        for rowid, name, login in db.execute(f"SELECT rowid, name, login FROM {accounts}"):
+    if table_exists(database, accounts):
+        for rowid, name, login in database.execute(f"SELECT rowid, name, login FROM {accounts}"):
             login_email = login if login and "@" in str(login) and "." in str(login).split("@")[-1] else None
             entries.append((accounts, rowid, name, identity_keys(None, login_email, None if login_email else login)))
     for _, _, name, keys in entries:
@@ -146,13 +146,13 @@ def cluster_identities(db):
         anchor = sorted(keys)[0] if keys else (f"name:{plain(name)}" if name else None)
         if anchor:
             identities.setdefault(groups.find(anchor), []).append((table, rowid, name, keys))
-    db.execute(f"DROP TABLE IF EXISTS {IDENTITIES_TABLE}")
-    db.execute(f"""CREATE TABLE {IDENTITIES_TABLE} (id INTEGER PRIMARY KEY, label, names, phones, emails, handles,
+    database.execute(f"DROP TABLE IF EXISTS {IDENTITIES_TABLE}")
+    database.execute(f"""CREATE TABLE {IDENTITIES_TABLE} (id INTEGER PRIMARY KEY, label, names, phones, emails, handles,
         records INTEGER, messages INTEGER, calls INTEGER, first_utc, last_utc)""")
     key_to_identity = {}
     for table in (people, accounts):
-        if table_exists(db, table):
-            ensure_column(db, table, "identity_id", "INTEGER")
+        if table_exists(database, table):
+            ensure_column(database, table, "identity_id", "INTEGER")
     for number, (root, members) in enumerate(sorted(identities.items(), key=lambda item: -len(item[1])), 1):
         keys = set().union(*(member[3] for member in members))
         for key in keys:
@@ -160,27 +160,27 @@ def cluster_identities(db):
         names = Counter(member[2] for member in members if member[2])
         key_to_identity[f"name:{plain(names.most_common(1)[0][0])}" if names else root] = number
         label = names.most_common(1)[0][0] if names else sorted(keys)[0].split(":", 1)[1]
-        db.execute(f"INSERT INTO {IDENTITIES_TABLE} (id, label, names, phones, emails, handles, records) "
-                   "VALUES (?, ?, ?, ?, ?, ?, ?)", (
+        database.execute(f"INSERT INTO {IDENTITIES_TABLE} (id, label, names, phones, emails, handles, records) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?)", (
                        number, label, " | ".join(name for name, _ in names.most_common(5)),
                        " | ".join(sorted(key[4:] for key in keys if key.startswith("tel:"))),
                        " | ".join(sorted(key[5:] for key in keys if key.startswith("mail:"))),
                        " | ".join(sorted(key[3:] for key in keys if key.startswith("id:"))[:5]), len(members)))
         for table, rowid, _, _ in members:
-            db.execute(f"UPDATE {table} SET identity_id = ? WHERE rowid = ?", (number, rowid))
-    link_contacts(db, key_to_identity)
+            database.execute(f"UPDATE {table} SET identity_id = ? WHERE rowid = ?", (number, rowid))
+    link_contacts(database, key_to_identity)
     return len(identities)
 
 
-def link_contacts(db, key_to_identity):
+def link_contacts(database, key_to_identity):
     for domain, columns, counter in (("wiadomosci", ("contact", "contact_name"), "messages"),
                                      ("polaczenia", ("number", "contact", "contact_name"), "calls")):
         table = DOMAINS[domain].table
-        if not table_exists(db, table):
+        if not table_exists(database, table):
             continue
-        ensure_column(db, table, "identity_id", "INTEGER")
+        ensure_column(database, table, "identity_id", "INTEGER")
         updates = []
-        for row in db.execute(f"SELECT rowid, {', '.join(columns)} FROM {table}"):
+        for row in database.execute(f"SELECT rowid, {', '.join(columns)} FROM {table}"):
             identity = None
             for value in row[1:-1]:
                 for key in identity_keys(value if columns[0] == "number" else None, None, value):
@@ -189,30 +189,30 @@ def link_contacts(db, key_to_identity):
                 identity = key_to_identity.get(f"name:{plain(row[-1])}")
             if identity:
                 updates.append((identity, row[0]))
-        db.executemany(f"UPDATE {table} SET identity_id = ? WHERE rowid = ?", updates)
-        db.execute(f"""UPDATE {IDENTITIES_TABLE} SET {counter} = (SELECT COUNT(*) FROM {table}
+        database.executemany(f"UPDATE {table} SET identity_id = ? WHERE rowid = ?", updates)
+        database.execute(f"""UPDATE {IDENTITIES_TABLE} SET {counter} = (SELECT COUNT(*) FROM {table}
             WHERE {table}.identity_id = {IDENTITIES_TABLE}.id AND {table}.duplicate_of IS NULL)""")
     for domain in ("wiadomosci", "polaczenia"):
         table = DOMAINS[domain].table
-        if table_exists(db, table):
-            db.execute(f"""UPDATE {IDENTITIES_TABLE} SET
+        if table_exists(database, table):
+            database.execute(f"""UPDATE {IDENTITIES_TABLE} SET
                 first_utc = MIN(COALESCE(first_utc, '9999'), COALESCE((SELECT MIN(time_utc) FROM {table}
                     WHERE identity_id = {IDENTITIES_TABLE}.id), '9999')),
                 last_utc = MAX(COALESCE(last_utc, ''), COALESCE((SELECT MAX(time_utc) FROM {table}
                     WHERE identity_id = {IDENTITIES_TABLE}.id), ''))""")
-    db.execute(f"UPDATE {IDENTITIES_TABLE} SET first_utc = NULL WHERE first_utc = '9999'")
-    db.execute(f"UPDATE {IDENTITIES_TABLE} SET last_utc = NULL WHERE last_utc = ''")
+    database.execute(f"UPDATE {IDENTITIES_TABLE} SET first_utc = NULL WHERE first_utc = '9999'")
+    database.execute(f"UPDATE {IDENTITIES_TABLE} SET last_utc = NULL WHERE last_utc = ''")
 
 
-def mark_duplicates(db, domain, key_columns, window_s):
+def mark_duplicates(database, domain, key_columns, window_s):
     table = DOMAINS[domain].table
-    if not table_exists(db, table):
+    if not table_exists(database, table):
         return 0
-    ensure_column(db, table, "duplicate_of", "INTEGER")
-    db.execute(f"UPDATE {table} SET duplicate_of = NULL")
+    ensure_column(database, table, "duplicate_of", "INTEGER")
+    database.execute(f"UPDATE {table} SET duplicate_of = NULL")
     reliability_rank = "CASE reliability WHEN 'wysoka' THEN 0 WHEN 'średnia' THEN 1 ELSE 2 END"
-    rows = db.execute(f"SELECT rowid, time_utc, {', '.join(key_columns)} FROM {table} "
-                      f"ORDER BY {reliability_rank}, rowid").fetchall()
+    rows = database.execute(f"SELECT rowid, time_utc, {', '.join(key_columns)} FROM {table} "
+                            f"ORDER BY {reliability_rank}, rowid").fetchall()
     kept, duplicates = {}, []
     for rowid, time_utc, *values in rows:
         key = tuple(phone_key(value) or plain(value)[:200] for value in values)
@@ -225,7 +225,7 @@ def mark_duplicates(db, domain, key_columns, window_s):
             duplicates.append((match, rowid))
         else:
             kept.setdefault(key, []).append((rowid, moment))
-    db.executemany(f"UPDATE {table} SET duplicate_of = ? WHERE rowid = ?", duplicates)
+    database.executemany(f"UPDATE {table} SET duplicate_of = ? WHERE rowid = ?", duplicates)
     return len(duplicates)
 
 
@@ -235,25 +235,25 @@ def row_text(names, row, labels):
     return "; ".join(parts + labels)
 
 
-def build_index(db):
-    db.execute(f"DROP TABLE IF EXISTS {INDEX_TABLE}")
-    db.execute(f"""CREATE VIRTUAL TABLE {INDEX_TABLE} USING fts5(domain UNINDEXED, row_id UNINDEXED,
+def build_index(database):
+    database.execute(f"DROP TABLE IF EXISTS {INDEX_TABLE}")
+    database.execute(f"""CREATE VIRTUAL TABLE {INDEX_TABLE} USING fts5(domain UNINDEXED, row_id UNINDEXED,
         time_utc UNINDEXED, place_id UNINDEXED, identity_id UNINDEXED, text, tokenize = 'unicode61 remove_diacritics 2')""")
-    places = dict(db.execute(f"SELECT id, label FROM {PLACES_TABLE}")) if table_exists(db, PLACES_TABLE) else {}
-    identities = (dict(db.execute(f"SELECT id, label || ' (' || COALESCE(phones, '') || ' ' || COALESCE(emails, '') || ')' "
-                                  f"FROM {IDENTITIES_TABLE}")) if table_exists(db, IDENTITIES_TABLE) else {})
+    places = dict(database.execute(f"SELECT id, label FROM {PLACES_TABLE}")) if table_exists(database, PLACES_TABLE) else {}
+    identities = (dict(database.execute(f"SELECT id, label || ' (' || COALESCE(phones, '') || ' ' || COALESCE(emails, '') || ')' "
+                                        f"FROM {IDENTITIES_TABLE}")) if table_exists(database, IDENTITIES_TABLE) else {})
     total = 0
     for domain in DOMAINS.values():
-        if not table_exists(db, domain.table):
+        if not table_exists(database, domain.table):
             continue
-        names = table_columns(db, domain.table)
-        db.execute(f"CREATE INDEX IF NOT EXISTS {domain.table}_time ON {domain.table} (time_utc)")
+        names = table_columns(database, domain.table)
+        database.execute(f"CREATE INDEX IF NOT EXISTS {domain.table}_time ON {domain.table} (time_utc)")
         for column in ("cluster_id", "identity_id"):
             if column in names:
-                db.execute(f"CREATE INDEX IF NOT EXISTS {domain.table}_{column} ON {domain.table} ({column})")
+                database.execute(f"CREATE INDEX IF NOT EXISTS {domain.table}_{column} ON {domain.table} ({column})")
         where = "WHERE duplicate_of IS NULL" if "duplicate_of" in names else ""
         batch = []
-        for rowid, *row in db.execute(f"SELECT rowid, * FROM {domain.table} {where}"):
+        for rowid, *row in database.execute(f"SELECT rowid, * FROM {domain.table} {where}"):
             record = dict(zip(names, row))
             labels = []
             if record.get("cluster_id") in places:
@@ -262,22 +262,22 @@ def build_index(db):
                 labels.append(f"osoba: {identities[record['identity_id']]}")
             batch.append((domain.name, rowid, record.get("time_utc"), record.get("cluster_id"),
                           record.get("identity_id"), row_text(names, row, labels)))
-        db.executemany(f"INSERT INTO {INDEX_TABLE} VALUES (?, ?, ?, ?, ?, ?)", batch)
+        database.executemany(f"INSERT INTO {INDEX_TABLE} VALUES (?, ?, ?, ?, ?, ?)", batch)
         total += len(batch)
     return total
 
 
 def run(database_path):
-    db = sqlite3.connect(database_path, timeout=30)
+    database = sqlite3.connect(database_path, timeout=30)
     try:
-        places = cluster_places(db)
-        message_duplicates = mark_duplicates(db, "wiadomosci", ("body",), DUPLICATE_MESSAGE_S)
-        call_duplicates = mark_duplicates(db, "polaczenia", ("number",), DUPLICATE_CALL_S)
-        identities = cluster_identities(db)
-        indexed = build_index(db)
-        db.commit()
+        places = cluster_places(database)
+        message_duplicates = mark_duplicates(database, "wiadomosci", ("body",), DUPLICATE_MESSAGE_S)
+        call_duplicates = mark_duplicates(database, "polaczenia", ("number",), DUPLICATE_CALL_S)
+        identities = cluster_identities(database)
+        indexed = build_index(database)
+        database.commit()
     finally:
-        db.close()
+        database.close()
     print(f"  miejsca: {places}; tożsamości: {identities}; duplikaty wiadomości: {message_duplicates}, "
           f"połączeń: {call_duplicates}; w indeksie: {indexed} rekordów")
     return {"places": places, "identities": identities, "indexed": indexed}

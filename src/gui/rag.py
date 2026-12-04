@@ -154,11 +154,11 @@ class Index:
                 for text in [document["text"], *(parts if len(parts) > 1 else [])]:
                     texts.append(text[:embeddings.EMBED_CHARS * 2])
                     self.owners.append(number)
-            self.vectors = embeddings.embed_texts(texts, tools.endpoint,
-                                                  lambda done, total: emit(status=f"Buduję indeks sprawy (jednorazowo): {done}/{total}…"))
+            self.vectors = embeddings.embedding_cache.embed(texts, tools.endpoint,
+                                                            lambda done, total: emit(status=f"Buduję indeks sprawy (jednorazowo): {done}/{total}…"))
 
     def similarities(self, question, endpoint):
-        scores = self.vectors @ embeddings.embed_texts([question], endpoint)[0]
+        scores = self.vectors @ embeddings.embedding_cache.embed([question], endpoint)[0]
         best = numpy.full(len(self.documents), -1.0)
         numpy.maximum.at(best, self.owners, scores)
         return best
@@ -244,7 +244,6 @@ def claims_absence(text, item):
 
 
 def off_topic(text, item, question, known):
-    """Zdanie używa słowa z pytania (np. „zazdrość”), którego nie ma w cytowanym wpisie – to ocena modelu, nie treść wpisu."""
     names = {analysis.strip_pl(part)[:4] for labels in known.values() for label in labels for part in people.NAME_WORD.findall(label)}
     source, words = analysis.strip_pl(f"{item['text']} {item['translated'] or ''}"), people.NAME_WORD.findall(analysis.strip_pl(text))
     for stem in analysis.keywords(question)[0]:
@@ -325,8 +324,8 @@ def checked(result, numbered, tools, scope=None, question=None):
         else:
             kept.append((text, item))
     if kept and embeddings.available(tools.endpoint):
-        left = embeddings.embed_texts([text for text, _ in kept], tools.endpoint)
-        right = embeddings.embed_texts([item["text"].split(": ", 1)[-1] + (f" {item['translated']}" if item["translated"] else "") for _, item in kept], tools.endpoint)
+        left = embeddings.embedding_cache.embed([text for text, _ in kept], tools.endpoint)
+        right = embeddings.embedding_cache.embed([item["text"].split(": ", 1)[-1] + (f" {item['translated']}" if item["translated"] else "") for _, item in kept], tools.endpoint)
         scores = (left * right).sum(axis=1)
         rejected += [(text, item, "znaczy coś innego niż wpis") for (text, item), score in zip(kept, scores) if score < MIN_SUPPORT and not item.get("heading")]
         kept = [pair for pair, score in zip(kept, scores) if score >= MIN_SUPPORT or pair[1].get("heading")]

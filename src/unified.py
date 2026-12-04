@@ -13,7 +13,9 @@ from databases import table_columns, table_exists
 
 RAW = {"events", "app_data", "settings", "files", "sources", "table_catalog", "aleapp_kontrola"}
 DERIVED = {"agent_decisions", "agent_pokrycie", "agent_miejsca", "agent_tozsamosci", "agent_indeks"}
-ORIGINS, CONTROL = "dane_pochodzenie", "dane_kontrola"
+ORIGINS, CONTROL, AGREEMENT = "dane_pochodzenie", "dane_kontrola", "dane_zgodnosc_aleapp"
+SHARED_DOMAINS = ("wiadomosci", "polaczenia", "osoby", "konta", "przegladanie")
+ALEAPP_TABLES = ("aleapp_messages", "aleapp_calls", "aleapp_contacts", "aleapp_accounts", "aleapp_history", "aleapp_searches")
 COMMON = ("metoda", "rodzaj", "wiarygodnosc", "aplikacja", "zrodlo", "artifact", "duplikat_id INTEGER", "szczegoly")
 AGENT = {"time_utc": "time_utc", "reliability": "wiarygodnosc", "app": "aplikacja", "source": "zrodlo", "artifact": "artifact"}
 PREFERENCES = {"registration_jid": "numer rejestracji WhatsApp", "ph": "numer w ustawieniach WhatsApp", "push_name": "nazwa własnego profilu WhatsApp"}
@@ -151,15 +153,15 @@ def pair_key(domain, table, values):
     return plain(values.get("login")), str(values.get("usluga") or "").lower()
 
 
-def load(db, domain):
+def load(database, domain):
     records, by_artifact, origins, pairs = [], {}, [], {}
     adapter_tables = [entry for entry in SOURCES if entry[0] == domain]
     for _, table, method, mapping in adapter_tables:
-        if not table_exists(db, table):
+        if not table_exists(database, table):
             continue
-        names = table_columns(db, table)
+        names = table_columns(database, table)
         agent = table.startswith("agent_")
-        for rowid, *values in db.execute(f"SELECT rowid, * FROM {table} ORDER BY rowid"):
+        for rowid, *values in database.execute(f"SELECT rowid, * FROM {table} ORDER BY rowid"):
             row = dict(zip(names, values))
             targets = mapping(row) if callable(mapping) else mapping
             used = method(row) if callable(method) else method
@@ -202,8 +204,8 @@ def load(db, domain):
     return records, origins
 
 
-def whatsapp_preferences(db):
-    row = db.execute("SELECT db_file FROM table_catalog WHERE app = 'com.whatsapp' AND db_file LIKE '%/databases/%' LIMIT 1").fetchone() if table_exists(db, "table_catalog") else None
+def whatsapp_preferences(database):
+    row = database.execute("SELECT db_file FROM table_catalog WHERE app = 'com.whatsapp' AND db_file LIKE '%/databases/%' LIMIT 1").fetchone() if table_exists(database, "table_catalog") else None
     if not row:
         return
     path = row[0] if os.path.isabs(row[0]) else os.path.join(PROJECT_DIR, row[0])
@@ -219,7 +221,7 @@ def whatsapp_preferences(db):
                     yield element.get("name"), element.text.strip(), f"com.whatsapp/shared_prefs/{name}"
 
 
-def derived(db, domain, lids):
+def derived(database, domain, lids):
     def record(**values):
         return {"values": values, "methods": ["dekoder"], "details": {}, "agent_free": False}
 
@@ -229,14 +231,14 @@ def derived(db, domain, lids):
     if domain != "konta":
         return []
     found = []
-    for value, artifact in db.execute("SELECT value, artifact FROM settings WHERE key = 'MyContactId'").fetchall() if table_exists(db, "settings") else ():
+    for value, artifact in database.execute("SELECT value, artifact FROM settings WHERE key = 'MyContactId'").fetchall() if table_exists(database, "settings") else ():
         try:
             number = json.loads(value).get("value")
         except (TypeError, ValueError, AttributeError):
             continue
         if number_key(number):
             found.append(record(login=number, rodzaj="numer własny", usluga="numer własny w ustawieniach RCS", zrodlo=artifact, artifact=artifact))
-    for key, value, source in whatsapp_preferences(db):
+    for key, value, source in whatsapp_preferences(database):
         kind = "profil własny" if key == "push_name" else "numer własny"
         if kind == "profil własny" or number_key(value):
             found.append(record(login=value, rodzaj=kind, usluga=PREFERENCES[key], zrodlo=source, aplikacja="com.whatsapp"))
@@ -252,7 +254,7 @@ def mark_duplicates(records, same, window, snippet=None):
         values, moment = record["values"], seconds(record["values"].get("time_utc"))
         original = next((other for other, other_values, other_moment in trusted + kept
                          if same(values, other_values) and (moment is None or other_moment is None or abs(moment - other_moment) <= window
-                              or snippet and snippet(values, other_values))), None)
+                                                            or snippet and snippet(values, other_values))), None)
         if original:
             values["duplikat_id"] = original
         else:
@@ -277,20 +279,20 @@ def thread_snippet(lids):
     return same_thread
 
 
-def control(db, domain):
-    names = table_columns(db, f"dane_{domain}")
+def control(database, domain):
+    names = table_columns(database, f"dane_{domain}")
     results = []
-    for _, table, method, mapping in [entry for entry in SOURCES if entry[0] == domain and table_exists(db, entry[1])]:
-        columns = table_columns(db, table)
-        links = dict(db.execute(f"SELECT wiersz, rekord_id FROM {ORIGINS} WHERE domena = ? AND tabela = ?", (domain, table)))
+    for _, table, method, mapping in [entry for entry in SOURCES if entry[0] == domain and table_exists(database, entry[1])]:
+        columns = table_columns(database, table)
+        links = dict(database.execute(f"SELECT wiersz, rekord_id FROM {ORIGINS} WHERE domena = ? AND tabela = ?", (domain, table)))
         rows = missing_rows = cells = missing_cells = 0
         cache = {}
-        for rowid, *values in db.execute(f"SELECT rowid, * FROM {table}"):
+        for rowid, *values in database.execute(f"SELECT rowid, * FROM {table}"):
             rows += 1
             row = dict(zip(columns, values))
             target_id = links.get(rowid)
             if target_id not in cache:
-                found = db.execute(f"SELECT * FROM dane_{domain} WHERE id = ?", (target_id,)).fetchone() if target_id else None
+                found = database.execute(f"SELECT * FROM dane_{domain} WHERE id = ?", (target_id,)).fetchone() if target_id else None
                 cache = {target_id: (dict(zip(names, found)), json.loads(found[names.index("szczegoly")] or "{}")) if found else None}
             if cache[target_id] is None:
                 missing_rows += 1
@@ -310,56 +312,84 @@ def control(db, domain):
     return results
 
 
+def save_aleapp_agreement(database):
+    database.execute(f"DROP TABLE IF EXISTS {AGREEMENT}")
+    database.execute(f"CREATE TABLE {AGREEMENT} (domena, oba_zrodla INTEGER, tylko_adapter INTEGER, tylko_aleapp INTEGER, zgodnosc_procent REAL)")
+    if not any(table_exists(database, table) for table in ALEAPP_TABLES):
+        return []
+    rows = []
+    for domain in SHARED_DOMAINS:
+        methods = [set(row[0].split("+")) for row in database.execute(f"SELECT metoda FROM dane_{domain}")]
+        both = sum({"adapter", "aleapp"} <= method for method in methods)
+        adapter_only = sum("adapter" in method and "aleapp" not in method for method in methods)
+        aleapp_only = sum("aleapp" in method and "adapter" not in method for method in methods)
+        total = both + adapter_only + aleapp_only
+        rows.append((domain, both, adapter_only, aleapp_only, round(100 * both / total, 1) if total else None))
+    database.executemany(f"INSERT INTO {AGREEMENT} VALUES (?, ?, ?, ?, ?)", rows)
+    return rows
+
+
+def print_aleapp_agreement(rows):
+    if not rows:
+        print("  zgodność z ALEAPP: brak danych z ALEAPP w tej bazie")
+        return
+    for domain, both, adapter_only, aleapp_only, percent in rows:
+        print(f"  zgodność z ALEAPP – {domain}: oba źródła {both}, tylko adapter {adapter_only}, tylko ALEAPP {aleapp_only}"
+              + (f" ({percent}% potwierdzone)" if percent is not None else ""))
+
+
 def build(database_path):
-    db = sqlite3.connect(database_path, timeout=60)
+    database = sqlite3.connect(database_path, timeout=60)
     try:
-        with db:
-            db.execute("BEGIN IMMEDIATE")
+        with database:
+            database.execute("BEGIN IMMEDIATE")
             known = {entry[1] for entry in SOURCES} | RAW | DERIVED
-            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
-                                                   "AND name NOT LIKE 'agent_indeks_%' AND name NOT LIKE 'dane_%'")}
+            tables = {row[0] for row in database.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
+                                                         "AND name NOT LIKE 'agent_indeks_%' AND name NOT LIKE 'dane_%'")}
             unknown = sorted(tables - known)
-            lids = lid_numbers(db)
-            db.execute(f"DROP TABLE IF EXISTS {ORIGINS}")
-            db.execute(f"CREATE TABLE {ORIGINS} (domena, rekord_id INTEGER, tabela, wiersz INTEGER)")
+            lids = lid_numbers(database)
+            database.execute(f"DROP TABLE IF EXISTS {ORIGINS}")
+            database.execute(f"CREATE TABLE {ORIGINS} (domena, rekord_id INTEGER, tabela, wiersz INTEGER)")
             report = []
             for domain, fields in DOMAINS.items():
-                records, origins = load(db, domain)
-                records += derived(db, domain, lids)
+                records, origins = load(database, domain)
+                records += derived(database, domain, lids)
                 if domain == "wiadomosci":
                     mark_duplicates(records, same_message, 300, thread_snippet(lids))
                 elif domain == "polaczenia":
                     mark_duplicates(records, lambda first, second: bool(number_key(first.get("numer"), lids))
                                     and number_key(first.get("numer"), lids) == number_key(second.get("numer"), lids), 90)
                 names = [*fields, *(name.split()[0] for name in COMMON)]
-                db.execute(f"DROP TABLE IF EXISTS dane_{domain}")
-                db.execute(f"CREATE TABLE dane_{domain} (id INTEGER PRIMARY KEY, {', '.join([*fields, *COMMON])})")
+                database.execute(f"DROP TABLE IF EXISTS dane_{domain}")
+                database.execute(f"CREATE TABLE dane_{domain} (id INTEGER PRIMARY KEY, {', '.join([*fields, *COMMON])})")
                 numbers = {}
                 for number, record in enumerate(records, 1):
                     numbers[id(record)] = number
                     record["values"].update(metoda="+".join(record["methods"]),
                                             szczegoly=json.dumps(record["details"], ensure_ascii=False) if record["details"] else None)
-                db.executemany(f"INSERT INTO dane_{domain} (id, {', '.join(names)}) VALUES ({', '.join('?' * (len(names) + 1))})",
-                               [(number, *(record["values"].get(name) for name in names)) for number, record in enumerate(records, 1)])
-                db.executemany(f"INSERT INTO {ORIGINS} VALUES (?, ?, ?, ?)", [(domain, numbers[id(record)], table, rowid) for record, table, rowid in origins])
+                database.executemany(f"INSERT INTO dane_{domain} (id, {', '.join(names)}) VALUES ({', '.join('?' * (len(names) + 1))})",
+                                     [(number, *(record["values"].get(name) for name in names)) for number, record in enumerate(records, 1)])
+                database.executemany(f"INSERT INTO {ORIGINS} VALUES (?, ?, ?, ?)", [(domain, numbers[id(record)], table, rowid) for record, table, rowid in origins])
                 for column in ("time_utc", "artifact", "metoda"):
-                    db.execute(f"CREATE INDEX dane_{domain}_{column} ON dane_{domain} ({column})")
-            db.execute(f"CREATE INDEX {ORIGINS}_zrodlo ON {ORIGINS} (domena, tabela, wiersz)")
+                    database.execute(f"CREATE INDEX dane_{domain}_{column} ON dane_{domain} ({column})")
+            database.execute(f"CREATE INDEX {ORIGINS}_zrodlo ON {ORIGINS} (domena, tabela, wiersz)")
             for domain in DOMAINS:
-                report += control(db, domain)
-            db.execute(f"DROP TABLE IF EXISTS {CONTROL}")
-            db.execute(f"CREATE TABLE {CONTROL} (sprawdzono, domena, tabela, wiersze INTEGER, brak_wierszy INTEGER, wartosci INTEGER, brak_wartosci INTEGER)")
+                report += control(database, domain)
+            database.execute(f"DROP TABLE IF EXISTS {CONTROL}")
+            database.execute(f"CREATE TABLE {CONTROL} (sprawdzono, domena, tabela, wiersze INTEGER, brak_wierszy INTEGER, wartosci INTEGER, brak_wartosci INTEGER)")
             checked = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            db.executemany(f"INSERT INTO {CONTROL} VALUES (?, ?, ?, ?, ?, ?, ?)", [(checked, *row) for row in report])
+            database.executemany(f"INSERT INTO {CONTROL} VALUES (?, ?, ?, ?, ?, ?, ?)", [(checked, *row) for row in report])
             lost = sum(row[3] + row[5] for row in report)
             if lost or unknown:
                 raise RuntimeError(f"zjednoczenie wycofane: brakuje {lost} wierszy lub wartości, tabele bez przydziału: {unknown}; "
                                    f"{[row for row in report if row[3] or row[5]]}")
-        summary = {domain: (db.execute(f"SELECT COUNT(*) FROM dane_{domain}").fetchone()[0],
-                            dict(Counter(row[0] for row in db.execute(f"SELECT metoda FROM dane_{domain}")))) for domain in DOMAINS}
+            agreement = save_aleapp_agreement(database)
+        summary = {domain: (database.execute(f"SELECT COUNT(*) FROM dane_{domain}").fetchone()[0],
+                            dict(Counter(row[0] for row in database.execute(f"SELECT metoda FROM dane_{domain}")))) for domain in DOMAINS}
     finally:
-        db.close()
+        database.close()
     print(f"  wspólne tabele: {sum(row[2] for row in report)} wierszy i {sum(row[4] for row in report)} wartości ze źródeł, brakujących: 0")
+    print_aleapp_agreement(agreement)
     return report, summary
 
 

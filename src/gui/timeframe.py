@@ -17,9 +17,9 @@ DAYPARTS = ((r"\bprzed poludniem\b", 8, 12, "przed południem"), (r"\bpo poludni
 
 @lru_cache(maxsize=64)
 def zone_at(db_path, modified):
-    with analysis.open_ro(db_path) as db:
+    with analysis.open_ro(db_path) as database:
         try:
-            reference = device_zone(db) if analysis.has_table(db, "files") else None
+            reference = device_zone(database) if analysis.has_table(database, "files") else None
             return ZoneInfo(reference["zone"]) if reference else timezone.utc
         except (sqlite3.Error, ZoneInfoNotFoundError, KeyError, ValueError):
             return timezone.utc

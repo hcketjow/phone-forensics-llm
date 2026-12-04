@@ -11,7 +11,7 @@ TIMEZONE_PROPERTY = re.compile(rb"persist\.sys\.timezone[\x00-\x1f]{1,4}([A-Za-z
 def haversine_km(lat1, lon1, lat2, lon2):
     first_latitude, second_latitude = math.radians(lat1), math.radians(lat2)
     haversine_term = (math.sin((second_latitude - first_latitude) / 2) ** 2
-         + math.cos(first_latitude) * math.cos(second_latitude) * math.sin(math.radians(lon2 - lon1) / 2) ** 2)
+                      + math.cos(first_latitude) * math.cos(second_latitude) * math.sin(math.radians(lon2 - lon1) / 2) ** 2)
     return 6371 * 2 * math.asin(math.sqrt(haversine_term))
 
 
@@ -46,9 +46,9 @@ def zone_reference(zone):
     return None
 
 
-def device_zone(db):
+def device_zone(database):
     project = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for (path,) in db.execute("SELECT path FROM files WHERE path LIKE '%/property/persistent_properties'"):
+    for (path,) in database.execute("SELECT path FROM files WHERE path LIKE '%/property/persistent_properties'"):
         if not os.path.isabs(path) and not os.path.exists(path):
             path = os.path.join(project, path)
         try:

@@ -33,16 +33,16 @@ class AgentMemory:
         self.source, self.enabled = source, enabled
         self.hits = {"selection": 0, "analysis": 0, "verification": 0}
         if not enabled:
-            self.db = None
+            self.database = None
             return
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        self.db = sqlite3.connect(path, timeout=30, check_same_thread=False)
-        self.db.executescript(SCHEMA)
+        self.database = sqlite3.connect(path, timeout=30, check_same_thread=False)
+        self.database.executescript(SCHEMA)
 
     def selection(self, table, domains):
-        if not self.db:
+        if not self.database:
             return None
-        rows = dict((domain, (chosen, why, source)) for domain, chosen, why, source in self.db.execute(
+        rows = dict((domain, (chosen, why, source)) for domain, chosen, why, source in self.database.execute(
             f"SELECT domain, chosen, why, source FROM selection WHERE signature = ? AND source != ? "
             f"AND domain IN ({', '.join('?' * len(domains))})", (signature(table), self.source, *domains)))
         if len(rows) < len(domains):
@@ -51,53 +51,53 @@ class AgentMemory:
         return {domain: {"chosen": bool(rows[domain][0]), "why": rows[domain][1], "source": rows[domain][2]} for domain in domains}
 
     def remember_selection(self, table, domain, chosen, why):
-        if self.db:
-            self.db.execute("INSERT OR REPLACE INTO selection VALUES (?, ?, ?, ?, ?, ?)",
-                            (signature(table), domain, int(bool(chosen)), why or "", self.source, now()))
-            self.db.commit()
+        if self.database:
+            self.database.execute("INSERT OR REPLACE INTO selection VALUES (?, ?, ?, ?, ?, ?)",
+                                  (signature(table), domain, int(bool(chosen)), why or "", self.source, now()))
+            self.database.commit()
 
     def analysis(self, table, domain):
-        if not self.db:
+        if not self.database:
             return None
-        row = self.db.execute("SELECT answer, source FROM analysis WHERE signature = ? AND domain = ? AND source != ?",
-                              (signature(table), domain, self.source)).fetchone()
+        row = self.database.execute("SELECT answer, source FROM analysis WHERE signature = ? AND domain = ? AND source != ?",
+                                    (signature(table), domain, self.source)).fetchone()
         if not row:
             return None
         self.hits["analysis"] += 1
         return {**json.loads(row[0]), "from_memory": row[1]}
 
     def remember_analysis(self, table, domain, answer):
-        if self.db:
+        if self.database:
             kept = {key: answer.get(key) for key in ("decision", "reason", "category", "reliability", "mapping", "second_opinion")}
-            self.db.execute("INSERT OR REPLACE INTO analysis VALUES (?, ?, ?, ?, ?)",
-                            (signature(table), domain, json.dumps(kept, ensure_ascii=False), self.source, now()))
-            self.db.commit()
+            self.database.execute("INSERT OR REPLACE INTO analysis VALUES (?, ?, ?, ?, ?)",
+                                  (signature(table), domain, json.dumps(kept, ensure_ascii=False), self.source, now()))
+            self.database.commit()
 
     def verification(self, table, domain):
-        if not self.db:
+        if not self.database:
             return None
-        row = self.db.execute("SELECT kind, description, source FROM verification WHERE signature = ? AND domain = ? AND source != ?",
-                              (signature(table), domain, self.source)).fetchone()
+        row = self.database.execute("SELECT kind, description, source FROM verification WHERE signature = ? AND domain = ? AND source != ?",
+                                    (signature(table), domain, self.source)).fetchone()
         if not row:
             return None
         self.hits["verification"] += 1
         return {"kind": row[0], "opis": row[1], "from_memory": row[2]}
 
     def remember_verification(self, table, domain, kind, description):
-        if self.db:
-            self.db.execute("INSERT OR REPLACE INTO verification VALUES (?, ?, ?, ?, ?, ?)",
-                            (signature(table), domain, kind, description or "", self.source, now()))
-            self.db.commit()
+        if self.database:
+            self.database.execute("INSERT OR REPLACE INTO verification VALUES (?, ?, ?, ?, ?, ?)",
+                                  (signature(table), domain, kind, description or "", self.source, now()))
+            self.database.commit()
 
 
 def seed_from_database(database_path, source=None):
     source = source or os.path.basename(os.path.dirname(os.path.abspath(database_path)))
     memory = AgentMemory(source)
-    db = sqlite3.connect(f"file:{database_path}?mode=ro", uri=True)
+    database = sqlite3.connect(f"file:{database_path}?mode=ro", uri=True)
     catalog = {row[0]: dict(zip(("copy_table", "app", "original_table", "columns", "kind"), row))
-               for row in db.execute("SELECT copy_table, app, original_table, columns, kind FROM table_catalog")}
+               for row in database.execute("SELECT copy_table, app, original_table, columns, kind FROM table_catalog")}
     counts = {"selection": 0, "analysis": 0, "verification": 0}
-    for domain, stage, copied_table, decision, reason, details in db.execute(
+    for domain, stage, copied_table, decision, reason, details in database.execute(
             "SELECT domain, stage, copied_table, decision, reason, details FROM agent_decisions "
             "WHERE stage IN ('selekcja', 'tabela', 'weryfikacja') AND copied_table IS NOT NULL"):
         table = catalog.get(copied_table)

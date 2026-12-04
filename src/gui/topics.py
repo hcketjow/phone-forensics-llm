@@ -24,10 +24,10 @@ _lock = threading.Lock()
 
 def _cache():
     os.makedirs(APP_DIR, exist_ok=True)
-    db = sqlite3.connect(CACHE_PATH, timeout=30)
-    db.execute("CREATE TABLE IF NOT EXISTS topics (db_path TEXT, signature TEXT, data TEXT, created TEXT, "
-               "PRIMARY KEY (db_path, signature))")
-    return db
+    database = sqlite3.connect(CACHE_PATH, timeout=30)
+    database.execute("CREATE TABLE IF NOT EXISTS topics (db_path TEXT, signature TEXT, data TEXT, created TEXT, "
+                     "PRIMARY KEY (db_path, signature))")
+    return database
 
 
 def signature(items):
@@ -41,9 +41,9 @@ def phone_items(phone):
 
 def cached(phone):
     items = phone_items(phone)
-    with _cache() as db:
-        row = db.execute("SELECT data FROM topics WHERE db_path = ? AND signature = ?",
-                         (phone["db_path"], signature(items))).fetchone()
+    with _cache() as database:
+        row = database.execute("SELECT data FROM topics WHERE db_path = ? AND signature = ?",
+                               (phone["db_path"], signature(items))).fetchone()
     return with_local_times(phone["db_path"], json.loads(row[0])) if row else None
 
 
@@ -82,8 +82,11 @@ def compute(phone, endpoint):
             data = {"topics": [], "texts": len(items), "note": "za mało tekstów do wyznaczenia tematów"}
         else:
             _status[db_path] = {"status": "liczenie", "stage": "embeddingi wiadomości"}
-            vectors = embeddings.embed_texts([embeddings.item_text(item) for item in items], endpoint, progress=lambda done, total:
-                                             _status.update({db_path: {"status": "liczenie", "stage": f"embeddingi {done}/{total}"}}))
+
+            def show_progress(done, total):
+                _status.update({db_path: {"status": "liczenie", "stage": f"embeddingi {done}/{total}"}})
+
+            vectors = embeddings.embedding_cache.embed([embeddings.item_text(item) for item in items], endpoint, progress=show_progress)
             topic_count = max(MIN_TOPICS, min(MAX_TOPICS, round(math.sqrt(len(items) / 2))))
             model = KMeans(n_clusters=topic_count, n_init=10, random_state=0).fit(vectors)
             llm = OllamaJSON(BIELIK_MODEL, endpoint, num_ctx=8192, num_gpu=None)
@@ -104,9 +107,9 @@ def compute(phone, endpoint):
                 })
             topics.sort(key=lambda topic: -topic["count"])
             data = {"topics": topics, "texts": len(items), "k": topic_count}
-        with _cache() as db:
-            db.execute("INSERT OR REPLACE INTO topics VALUES (?, ?, ?, ?)",
-                       (db_path, signature(items), json.dumps(data, ensure_ascii=False), now()))
+        with _cache() as database:
+            database.execute("INSERT OR REPLACE INTO topics VALUES (?, ?, ?, ?)",
+                             (db_path, signature(items), json.dumps(data, ensure_ascii=False), now()))
         _status.pop(db_path, None)
     except Exception as error:
         _status[db_path] = {"status": "błąd", "stage": str(error)}

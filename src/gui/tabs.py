@@ -140,10 +140,10 @@ def traces(db_path, owner):
 
 def listed_file(db_path, path):
     quoted = json.dumps(path, ensure_ascii=False)
-    with analysis.open_ro(db_path) as db:
-        if db.execute("SELECT 1 FROM dane_media WHERE sciezka = ? LIMIT 1", (path,)).fetchone():
+    with analysis.open_ro(db_path) as database:
+        if database.execute("SELECT 1 FROM dane_media WHERE sciezka = ? LIMIT 1", (path,)).fetchone():
             return True
-        rows = db.execute("SELECT szczegoly FROM dane_media WHERE instr(szczegoly, ?)", (quoted,)).fetchall()
+        rows = database.execute("SELECT szczegoly FROM dane_media WHERE instr(szczegoly, ?)", (quoted,)).fetchall()
     return any(entry.get(column) == path for row in rows for entries in json.loads(row[0]).values() for entry in entries for column in FILE_COLUMNS)
 
 

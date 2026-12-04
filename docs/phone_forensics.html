@@ -1,0 +1,525 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Phone Forensics LLM — opis systemu i przepływu danych</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f4f6f8;
+      --surface: #fff;
+      --text: #202936;
+      --muted: #596778;
+      --border: #d7dee6;
+      --accent: #176b52;
+      --accent-soft: #e2f1eb;
+      --model: #5146a5;
+      --model-soft: #eeecfb;
+      --warning: #8a570d;
+      --warning-soft: #fff1d9;
+      --code-bg: #edf0f4;
+      --shadow: 0 8px 26px rgb(23 36 52 / 6%);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #11161c;
+        --surface: #1a222b;
+        --text: #e8edf3;
+        --muted: #a4b0bf;
+        --border: #35414e;
+        --accent: #76c9a7;
+        --accent-soft: #1d382e;
+        --model: #b6adff;
+        --model-soft: #2b2948;
+        --warning: #f0bf6b;
+        --warning-soft: #3a2d18;
+        --code-bg: #28323d;
+        --shadow: 0 8px 26px rgb(0 0 0 / 16%);
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 16px/1.65 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+
+    main {
+      width: min(1120px, calc(100% - 32px));
+      margin: 0 auto;
+      padding: 48px 0 72px;
+    }
+
+    h1, h2, h3 { line-height: 1.25; }
+    h1 { margin: 0 0 12px; font-size: clamp(2rem, 5vw, 3rem); }
+    h2 { margin: 56px 0 12px; font-size: clamp(1.45rem, 3vw, 1.9rem); }
+    h3 { margin: 24px 0 8px; font-size: 1.12rem; }
+    p { max-width: 78ch; margin: 8px 0 16px; }
+    a { color: var(--accent); }
+
+    .eyebrow {
+      margin: 0 0 8px;
+      color: var(--accent);
+      font-size: .82rem;
+      font-weight: 750;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+    }
+
+    .lead { max-width: 76ch; color: var(--muted); font-size: 1.15rem; }
+    .muted { color: var(--muted); }
+
+    nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 28px 0 36px;
+    }
+
+    nav a {
+      padding: 6px 11px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: var(--surface);
+      font-size: .9rem;
+      text-decoration: none;
+    }
+
+    .callout {
+      padding: 16px 18px;
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: 10px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
+    }
+
+    .callout.warning { border-left-color: var(--warning); }
+
+    .flow {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin: 20px 0;
+    }
+
+    .step, .card {
+      padding: 16px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
+    }
+
+    .step .number {
+      display: inline-grid;
+      width: 28px;
+      height: 28px;
+      margin-bottom: 8px;
+      place-items: center;
+      border-radius: 50%;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: .85rem;
+      font-weight: 750;
+    }
+
+    .step h3 { margin-top: 0; }
+    .step p, .card p { margin-bottom: 0; color: var(--muted); }
+    .model-label { color: var(--model); font-weight: 650; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin: 18px 0;
+    }
+
+    .table-wrap {
+      margin: 16px 0 24px;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface);
+    }
+
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 11px 13px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    th { color: var(--muted); font-size: .9rem; }
+    tr:last-child td { border-bottom: 0; }
+
+    code, pre {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    code {
+      padding: 2px 5px;
+      border-radius: 5px;
+      background: var(--code-bg);
+      overflow-wrap: anywhere;
+    }
+
+    pre {
+      margin: 10px 0 16px;
+      padding: 14px 16px;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: var(--code-bg);
+      font-size: .9rem;
+      line-height: 1.55;
+    }
+
+    ol, ul { padding-left: 1.35rem; }
+    li { margin: 6px 0; }
+    .tag {
+      display: inline-block;
+      margin: 2px 4px 2px 0;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: .85rem;
+    }
+
+    footer {
+      margin-top: 52px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: .9rem;
+    }
+
+    @media (max-width: 760px) {
+      main { padding-top: 30px; }
+      .flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+
+    @media (max-width: 460px) {
+      .flow { grid-template-columns: 1fr; }
+      th, td { padding: 9px; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="eyebrow">Dokumentacja projektu</p>
+    <h1>Phone Forensics LLM</h1>
+    <p class="lead">
+      Jak system przetwarza ekstrakcję telefonu, skąd bierze dane i w jaki sposób
+      pomaga je przeglądać. Kod odczytuje i porządkuje artefakty; modele służą
+      do wybranych zadań interpretacyjnych, a nie zastępują weryfikacji źródeł.
+    </p>
+  </header>
+
+  <nav aria-label="Spis treści">
+    <a href="#przeplyw">Przepływ</a>
+    <a href="#uruchomienie">Uruchomienie</a>
+    <a href="#ekstrakcja">Ekstrakcja</a>
+    <a href="#agenci">Agenci</a>
+    <a href="#czat">Czat</a>
+    <a href="#wiarygodnosc">Ograniczenia</a>
+    <a href="#kod">Kod i dane</a>
+  </nav>
+
+  <aside class="callout warning">
+    <strong>Ważne:</strong> wyniki analizy automatycznej są materiałem pomocniczym.
+    Model może pominąć istotny rekord albo błędnie zinterpretować kontekst.
+    Wnioski należy sprawdzić w bazie i w artefakcie źródłowym.
+  </aside>
+
+  <section id="przeplyw">
+    <h2>1. Przepływ danych</h2>
+    <p>
+      Standardowy pipeline przygotowuje bazę jednego telefonu. Agentów uruchamia
+      się osobno albo jawnie włącza flagą <code>--with-agents</code>; nie są
+      domyślnym etapem pipeline’u ani zadaniem uruchamianym przez GUI.
+    </p>
+    <div class="flow">
+      <article class="step">
+        <span class="number">1</span>
+        <h3>Ekstrakcja</h3>
+        <p>Odczyt katalogu telefonu, adaptery znanych baz i — domyślnie — ALEAPP.</p>
+      </article>
+      <article class="step">
+        <span class="number">2</span>
+        <h3>Zdjęcia</h3>
+        <p>Analiza obrazów i OCR. Można pominąć cały etap flagą <code>--skip-images</code>.</p>
+      </article>
+      <article class="step">
+        <span class="number">3</span>
+        <h3>Nagrania</h3>
+        <p>Transkrypcja Whisperem; etap można wyłączyć przez <code>--skip-transcription</code>.</p>
+      </article>
+      <article class="step">
+        <span class="number">4</span>
+        <h3>Tłumaczenie i porządkowanie</h3>
+        <p>Opcjonalne tłumaczenie Bielikiem, a następnie budowa wspólnych tabel <code>dane_*</code>.</p>
+      </article>
+    </div>
+    <p>
+      Wynikiem jest osobny katalog w <code>data/results/</code> z bazą
+      <code>data.db</code> i — jeśli zostały wyeksportowane — katalogami zdjęć
+      oraz nagrań. Z istniejącej bazy pipeline tworzy kopię roboczą, zamiast
+      modyfikować oryginał.
+    </p>
+  </section>
+
+  <section id="uruchomienie">
+    <h2>2. Uruchomienie</h2>
+    <h3>Pipeline dla ekstrakcji</h3>
+    <pre><code>python src/pipeline.py "/ścieżka/do/ekstrakcji"</code></pre>
+    <h3>Przetworzenie istniejącej bazy</h3>
+    <pre><code>python src/pipeline.py --database "/ścieżka/do/data.db"</code></pre>
+    <h3>Agenci jako dodatkowy etap</h3>
+    <pre><code>python src/pipeline.py "/ścieżka/do/ekstrakcji" --with-agents
+python src/agents.py "/ścieżka/do/data.db" --agents lokalizacje,osoby</code></pre>
+    <p>
+      Dostępne opcje pipeline’u obejmują <code>--skip-images</code>,
+      <code>--skip-transcription</code>, <code>--skip-translation</code>,
+      <code>--skip-aleapp</code>, <code>--no-media</code>,
+      <code>--with-agents</code> i <code>--agents</code>. Szczegóły listy
+      agentów oraz pozostałych parametrów pokazuje
+      <code>python src/agents.py --help</code> lub
+      <code>python src/pipeline.py --help</code>.
+    </p>
+    <div class="callout">
+      <strong>GUI:</strong> uruchom <code>python src/gui_app.py</code>.
+      Aplikacja domyślnie jest dostępna pod <code>http://127.0.0.1:8765</code>.
+      Przetwarzanie dodanego telefonu uruchamia pipeline bez flagi
+      <code>--with-agents</code>.
+    </div>
+  </section>
+
+  <section id="ekstrakcja">
+    <h2>3. Co trafia do bazy</h2>
+    <p>
+      Adaptery w <code>src/adapters.py</code> przepisują dane z rozpoznanych baz
+      aplikacji do wspólnego schematu, m.in. wiadomości, połączenia, kontakty,
+      historię przeglądania, kalendarz, media i zdarzenia urządzenia. Pozostałe
+      tabele z ekstrakcji są katalogowane i — zależnie od typu — kopiowane do
+      bazy wynikowej. System zachowuje identyfikatory źródłowe, by rekord można
+      było prześledzić do pliku i tabeli telefonu.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Źródło</th><th>Przykłady</th><th>Jak powstaje wynik</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>Adaptery</td>
+            <td>SMS/MMS, WhatsApp, kontakty, przeglądarki, kalendarz</td>
+            <td>Reguły SQL dla znanych struktur SQLite; wyniki zapisywane ze wskazaniem artefaktu.</td>
+          </tr>
+          <tr>
+            <td>ALEAPP</td>
+            <td>Dodatkowe artefakty systemu i aplikacji</td>
+            <td>Uruchamiany przez pipeline, chyba że podano <code>--skip-aleapp</code>.</td>
+          </tr>
+          <tr>
+            <td>Dekodery</td>
+            <td>Pozycje GPS z EXIF, filmów i wybranych plików binarnych</td>
+            <td>Kod dekoduje dane i filtruje niepoprawne lub niewiarygodne współrzędne.</td>
+          </tr>
+          <tr>
+            <td>Analiza mediów</td>
+            <td>Opisy i obiekty na zdjęciach, tekst OCR, transkrypcje</td>
+            <td>Wyniki modeli są zapisane jako opisy pomocnicze, nie jako potwierdzone fakty.</td>
+          </tr>
+          <tr>
+            <td>Agenci</td>
+            <td>Wzmianki i dane w tabelach aplikacji, których adaptery nie obsługują</td>
+            <td>Model pomaga wybrać tabele i kolumny; kod odczytuje rekordy i waliduje wartości.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="agenci">
+    <h2>4. Jak pracują agenci</h2>
+    <p>
+      Agenci nie dostają całej bazy do swobodnego przeszukiwania. Python wybiera
+      kandydatów, buduje ograniczone próbki i wykonuje odczyt. Bielik zwraca
+      decyzje w ustalonym formacie; następnie kod sprawdza wskazane kolumny
+      i zapisuje pasujące rekordy.
+    </p>
+    <ol>
+      <li><strong>Profil treści:</strong> kod sprawdza nazwy kolumn i wartości, m.in. szuka współrzędnych, numerów, e-maili i adresów URL, także wewnątrz tekstu lub JSON-u.</li>
+      <li><strong>Wybór tabel:</strong> Bielik dostaje nazwy tabel, kolumny i podsumowanie profilu. W tym kroku nie analizuje pełnych tabel.</li>
+      <li><strong>Mapowanie pól:</strong> model ogląda wybrane przykładowe rekordy i wskazuje, które kolumny odpowiadają polom danej dziedziny.</li>
+      <li><strong>Odczyt i walidacja:</strong> Python stosuje mapowanie do rekordów, sprawdza wartości, np. zakres współrzędnych, i odrzuca wpisy niespełniające reguł.</li>
+      <li><strong>Wzmianki w tekstach:</strong> agent może wskazać osobę lub miejsce w wiadomości, transkrypcji czy historii przeglądania. Wartość musi występować w tekście źródłowym, a cytat jest zapisywany razem z rekordem.</li>
+      <li><strong>Artefakty lokalizacyjne:</strong> osobny etap analizuje pozycje z dekoderów bez pytania modelu, odrzucając m.in. błędne współrzędne i trafienia oznaczone jako szum.</li>
+      <li><strong>Łączenie i indeks:</strong> kod łączy powtarzające się osoby i miejsca, oznacza duplikaty oraz buduje indeks pełnotekstowy. Decyzje agentów są zapisywane w dzienniku.</li>
+    </ol>
+    <p>
+      Pamięć decyzji w <code>data/agent_memory.db</code> pozwala wykorzystać
+      wcześniejsze mapowania dla tej samej struktury tabeli. Nie zwalnia to
+      z walidacji danych z kolejnego telefonu. Aby ocenić wszystko od początku,
+      użyj <code>--no-memory</code>.
+    </p>
+    <div class="grid-2">
+      <article class="card">
+        <h3>Wyniki agentów</h3>
+        <p>
+          Szczegółowe tabele <code>agent_*</code> przechowują decyzje, wyniki
+          dziedzinowe, pokrycie i indeks. To warstwa analityczna, a nie
+          bezpośredni zapis do oryginalnej ekstrakcji.
+        </p>
+      </article>
+      <article class="card">
+        <h3>Wspólny widok</h3>
+        <p>
+          <code>src/unified.py</code> łączy dane adapterów, ALEAPP, dekoderów,
+          mediów i agentów w tabele <code>dane_*</code>, używane przez GUI.
+        </p>
+      </article>
+    </div>
+  </section>
+
+  <section id="czat">
+    <h2>5. Jak powstaje odpowiedź w czacie</h2>
+    <p>
+      Nie każde pytanie wymaga modelu. Dla obsługiwanych pytań o konkretne
+      rekordy — na przykład wiadomości, połączenia lub właściciela telefonu —
+      kod pobiera dane z bazy i składa odpowiedź. Przy pytaniach otwartych
+      czat przeszukuje sprawę i przekazuje wybrane źródła Bielikowi.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Rodzaj pytania</th><th>Co robi system</th><th>Co trzeba sprawdzić</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>Konkretny rekord lub lista</td>
+            <td>Kod filtruje wspólne tabele według rozpoznanych osób, dat i pozostałych warunków.</td>
+            <td>Czy poprawnie rozpoznano osobę, okres i rodzaj danych.</td>
+          </tr>
+          <tr>
+            <td>Pytanie otwarte</td>
+            <td>RAG łączy wyszukiwanie pełnotekstowe z wyszukiwaniem semantycznym, jeśli dostępne są embeddingi.</td>
+            <td>Czy wybrane fragmenty odpowiadają na pytanie, a nie tylko zawierają podobne słowa.</td>
+          </tr>
+          <tr>
+            <td>Streszczenie lub ocena treści</td>
+            <td>Model porządkuje wiadomości albo proponuje klasyfikację, a kod wiąże wynik z rekordami źródłowymi.</td>
+            <td>Interpretację, kontekst rozmowy i kompletność analizy.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      W ścieżce RAG Bielik dostaje wybrane wpisy, a odpowiedź ma odwoływać się
+      do źródeł. Kod sprawdza cytaty i usuwa zdania, których nie da się powiązać
+      z oryginalnym tekstem. Taka kontrola ogranicza błędy, ale nie dowodzi,
+      że interpretacja modelu jest prawidłowa.
+    </p>
+    <p>
+      Indeks i embeddingi służą do wyszukiwania, nie do ustalania prawdziwości
+      zdarzenia. Opis zdjęcia, transkrypcja, wzmianka tekstowa czy proponowana
+      kategoria wymagają porównania z materiałem źródłowym.
+    </p>
+  </section>
+
+  <section id="wiarygodnosc">
+    <h2>6. Wiarygodność i ograniczenia</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Wynik</th><th>Na czym opiera się ocena</th><th>Ograniczenie</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>Dane z obsługiwanej bazy</td>
+            <td>Reguła adaptera i rekord w SQLite ze ścieżką do źródła.</td>
+            <td>Błąd w regule lub różnica wersji aplikacji może dać błędny albo niepełny wynik.</td>
+          </tr>
+          <tr>
+            <td>Dane znalezione przez agenta</td>
+            <td>Mapowanie modelu, walidacja kodem i dziennik decyzji.</td>
+            <td>Model może przeoczyć tabelę lub źle rozpoznać kolumnę.</td>
+          </tr>
+          <tr>
+            <td>Współrzędne</td>
+            <td>Wartości z bazy lub dekodera, sprawdzone przez reguły geograficzne.</td>
+            <td>Pozycja telefonu nie potwierdza sama w sobie obecności konkretnej osoby.</td>
+          </tr>
+          <tr>
+            <td>OCR, opis zdjęcia i transkrypcja</td>
+            <td>Wynik narzędzia lub modelu zapisany przy artefakcie.</td>
+            <td>Rozpoznanie może być niepełne lub błędne; sprawdź oryginalny plik.</td>
+          </tr>
+          <tr>
+            <td>Odpowiedź swobodna</td>
+            <td>Wybrane wpisy i cytaty z bazy.</td>
+            <td>Cytat może być prawdziwy, a wniosek wyciągnięty z niego — nietrafny.</td>
+          </tr>
+          <tr>
+            <td>Łączenie duplikatów i tożsamości</td>
+            <td>Reguły dopasowania numerów, treści i czasu.</td>
+            <td>Dopasowanie automatyczne wymaga kontroli, zwłaszcza przy niepełnych danych.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <aside class="callout">
+      <strong>Ślad audytowy:</strong> sprawdzaj tabelę wynikową, pola źródła
+      i artefaktu oraz dziennik <code>agent_decisions</code>. Baza
+      <code>data.db</code> zawiera więcej informacji niż sam widok GUI.
+    </aside>
+  </section>
+
+  <section id="lokalnie">
+    <h2>7. Przetwarzanie lokalne</h2>
+    <p>
+      Domyślna konfiguracja korzysta z lokalnej Ollamy pod
+      <code>127.0.0.1:11434</code>, a GUI nasłuchuje na
+      <code>127.0.0.1:8765</code>. Oznacza to ruch lokalny na komputerze.
+      Parametr <code>--ollama</code> pozwala wskazać inny adres, dlatego przed
+      analizą warto sprawdzić konfigurację środowiska i serwera.
+    </p>
+    <p>
+      Modele wykorzystywane przez pipeline trzeba wcześniej pobrać i mieć
+      dostępne lokalnie. Brak modelu lub niedziałająca usługa powinny być
+      traktowane jako błąd przetwarzania, a nie jako potwierdzenie braku danych.
+    </p>
+  </section>
+
+  <section id="kod">
+    <h2>8. Gdzie szukać w repozytorium</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Plik lub katalog</th><th>Rola</th></tr></thead>
+        <tbody>
+          <tr><td><code>src/pipeline.py</code></td><td>Kolejność etapów, parametry i katalog wynikowy.</td></tr>
+          <tr><td><code>src/adapters.py</code></td><td>Adaptery znanych baz, definicje tabel i widoków SQLite.</td></tr>
+          <tr><td><code>src/collect_extracted_data.py</code></td><td>Ekstrakcja danych i przygotowanie kopii tabel.</td></tr>
+          <tr><td><code>src/agents.py</code>, <code>src/agent_domains.py</code></td><td>Wyszukiwanie dodatkowych danych i definicje dziedzin.</td></tr>
+          <tr><td><code>src/content_profile.py</code>, <code>src/agent_fields.py</code></td><td>Profil treści i czyszczenie oraz walidacja wartości.</td></tr>
+          <tr><td><code>src/agent_clusters.py</code>, <code>src/agent_memory.py</code></td><td>Indeks, łączenie wyników i pamięć decyzji.</td></tr>
+          <tr><td><code>src/unified.py</code></td><td>Budowa wspólnych tabel <code>dane_*</code>.</td></tr>
+          <tr><td><code>src/gui/</code></td><td>GUI, przegląd rekordów, wyszukiwanie i rozmowa.</td></tr>
+          <tr><td><code>src/offline_mode.py</code></td><td>Ustawienia ograniczające połączenia bibliotek z siecią.</td></tr>
+          <tr><td><code>prompts/agent_rules.md</code></td><td>Wspólne zasady przekazywane agentom.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer>
+    <p>
+      Opis dotyczy bieżącej implementacji repozytorium. Przed zmianą zachowania
+      sprawdź kod i opcje programu; dokument nie zastępuje walidacji wyników
+      konkretnej sprawy.
+    </p>
+  </footer>
+</main>
+</body>
+</html>

@@ -12,7 +12,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from adapters import BIELIK_MODEL, OLLAMA_NUM_GPU, PROJECT_DIR
-from gui import clusters, embeddings, jobs, owners, records, store, tabs, tools, topics
+from gui import clusters, embeddings, jobs, owners, records, tabs, tools, topics
+from gui.store import case_store, now
 from ollama_env import estimate_tokens, request_ctx
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -38,7 +39,7 @@ def inside(path, roots):
 
 
 def phone_or_404(phone_id):
-    phone = store.get_phone(int(phone_id))
+    phone = case_store.get_phone(int(phone_id))
     if not phone:
         raise ApiError(404, "nie ma takiego telefonu")
     return phone
@@ -53,7 +54,7 @@ def ready_db(phone):
 
 
 def case_or_404(case_id):
-    case = store.get_case(int(case_id))
+    case = case_store.get_case(int(case_id))
     if not case:
         raise ApiError(404, "nie ma takiej sprawy")
     return case
@@ -88,11 +89,11 @@ class Handler(BaseHTTPRequestHandler):
         if not os.path.isfile(path):
             raise ApiError(404, "nie ma takiego pliku")
         size = os.path.getsize(path)
-        ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        content_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
         if path.endswith(".opus"):
-            ctype = "audio/ogg"
+            content_type = "audio/ogg"
         self.send_response(200)
-        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(size))
         self.end_headers()
         with open(path, "rb") as file_handle:
@@ -101,12 +102,12 @@ class Handler(BaseHTTPRequestHandler):
     def route(self, method):
         parsed = urlparse(self.path)
         path, query = parsed.path, {key: values[0] for key, values in parse_qs(parsed.query).items()}
-        for pattern, handler_method, func in ROUTES:
+        for pattern, handler_method, handler in ROUTES:
             if handler_method != method:
                 continue
             match = re.fullmatch(pattern, path)
             if match:
-                return func(self, query, *match.groups())
+                return handler(self, query, *match.groups())
         if method == "GET":
             return self.static(path)
         raise ApiError(404, "nie ma takiego adresu")
@@ -146,11 +147,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_file(file_path)
 
     def cases_list(self, query):
-        self.send_json(store.list_cases())
+        self.send_json(case_store.list_cases())
 
     def cases_create(self, query):
         data = self.read_json()
-        self.send_json(store.get_case(store.create_case(data.get("name", ""), data.get("description", ""))), 201)
+        self.send_json(case_store.get_case(case_store.create_case(data.get("name", ""), data.get("description", ""))), 201)
 
     def case_get(self, query, case_id):
         self.send_json(case_or_404(case_id))
@@ -158,12 +159,12 @@ class Handler(BaseHTTPRequestHandler):
     def case_update(self, query, case_id):
         case_or_404(case_id)
         data = self.read_json()
-        store.update_case(int(case_id), data.get("name"), data.get("description"))
-        self.send_json(store.get_case(int(case_id)))
+        case_store.update_case(int(case_id), data.get("name"), data.get("description"))
+        self.send_json(case_store.get_case(int(case_id)))
 
     def case_delete(self, query, case_id):
         case_or_404(case_id)
-        store.delete_case(int(case_id))
+        case_store.delete_case(int(case_id))
         self.send_json({"ok": True})
 
     def case_links(self, query, case_id):
@@ -177,8 +178,8 @@ class Handler(BaseHTTPRequestHandler):
         data = self.read_json()
         if not data.get("path"):
             raise ApiError(400, "podaj ścieżkę")
-        phone_id = jobs.add_from_path(int(case_id), data["path"], data.get("name"))
-        self.send_json(store.get_phone(phone_id), 201)
+        phone_id = jobs.pipeline_queue.add_from_path(int(case_id), data["path"], data.get("name"))
+        self.send_json(case_store.get_phone(phone_id), 201)
 
     def upload_start(self, query):
         data = self.read_json()
@@ -216,32 +217,32 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(404, "nieznane przesyłanie")
         data = self.read_json()
         case_or_404(data.get("case_id", 0))
-        phone_id = jobs.enqueue_uploaded(int(data["case_id"]), target, data.get("name"))
-        self.send_json(store.get_phone(phone_id), 201)
+        phone_id = jobs.pipeline_queue.add_uploaded(int(data["case_id"]), target, data.get("name"))
+        self.send_json(case_store.get_phone(phone_id), 201)
 
     def phone_update(self, query, phone_id):
         phone_or_404(phone_id)
         data = self.read_json()
-        store.update_phone(int(phone_id), **{key: value for key, value in data.items() if key in ("name", "relation", "note")})
-        self.send_json(store.get_phone(int(phone_id)))
+        case_store.update_phone(int(phone_id), **{key: value for key, value in data.items() if key in ("name", "relation", "note")})
+        self.send_json(case_store.get_phone(int(phone_id)))
 
     def phone_delete(self, query, phone_id):
         phone_or_404(phone_id)
-        store.delete_phone(int(phone_id))
+        case_store.delete_phone(int(phone_id))
         self.send_json({"ok": True})
 
     def phone_start(self, query, phone_id):
         phone_or_404(phone_id)
         try:
-            jobs.start(int(phone_id))
+            jobs.pipeline_queue.start(int(phone_id))
         except ValueError as error:
             raise ApiError(409, str(error))
         self.send_json({"ok": True})
 
     def phone_restart(self, query, phone_id):
         phone_or_404(phone_id)
-        jobs.restart(int(phone_id))
-        self.send_json(store.get_phone(int(phone_id)))
+        jobs.pipeline_queue.start(int(phone_id))
+        self.send_json(case_store.get_phone(int(phone_id)))
 
     def phone_log(self, query, phone_id):
         phone = phone_or_404(phone_id)
@@ -318,13 +319,13 @@ class Handler(BaseHTTPRequestHandler):
         case_or_404(case_id)
         with PENDING_LOCK:
             pending = dict(PENDING[int(case_id)]) if int(case_id) in PENDING else None
-        self.send_json({"history": store.chat_history(int(case_id)), "pending": pending})
+        self.send_json({"history": case_store.chat_history(int(case_id)), "pending": pending})
 
     def chat_clear(self, query, case_id):
         case_or_404(case_id)
         if int(case_id) in PENDING:
             raise ApiError(409, "Bielik jeszcze odpowiada – poczekaj na koniec odpowiedzi")
-        store.clear_chat(int(case_id))
+        case_store.clear_chat(int(case_id))
         self.send_json({"ok": True})
 
     def chat_post(self, query, case_id):
@@ -338,7 +339,7 @@ class Handler(BaseHTTPRequestHandler):
         with PENDING_LOCK:
             if case["id"] in PENDING:
                 raise ApiError(409, "Bielik jeszcze odpowiada na poprzednie pytanie")
-            PENDING[case["id"]] = {"question": question, "text": "", "status": "", "started": store.now()}
+            PENDING[case["id"]] = {"question": question, "text": "", "status": "", "started": now()}
         try:
             self.stream_answer(case, question, options)
         finally:
@@ -347,11 +348,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def stream_answer(self, case, question, options):
         history = []
-        for stored_message in reversed(store.chat_history(case["id"])[-CHAT_HISTORY_TURNS * 2:]):
+        for stored_message in reversed(case_store.chat_history(case["id"])[-CHAT_HISTORY_TURNS * 2:]):
             if sum(estimate_tokens(kept["content"]) for kept in history) + estimate_tokens(stored_message["content"]) > CHAT_HISTORY_TOKENS:
                 break
             history.insert(0, stored_message)
-        store.add_chat(case["id"], "user", question)
+        case_store.add_chat(case["id"], "user", question)
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -373,7 +374,7 @@ class Handler(BaseHTTPRequestHandler):
                 rules = prompt_file.read().strip()
             text = tools.answer(case, question, history, rules, OLLAMA, BIELIK_MODEL,
                                 {**CHAT_OPTIONS, "num_ctx": request_ctx(CHAT_OPTIONS["num_ctx"])}, emit, **options)
-            store.add_chat(case["id"], "assistant", text)
+            case_store.add_chat(case["id"], "assistant", text)
         except Exception as error:
             traceback.print_exc()
             text = f"[błąd: {type(error).__name__}: {error}]"
@@ -422,11 +423,11 @@ ROUTES = [
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description="Uruchamia lokalne GUI do przeglądania spraw i telefonów")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--no-browser", action="store_true", help="nie otwieraj przeglądarki")
     args = parser.parse_args()
-    jobs.start_worker()
+    jobs.pipeline_queue.start_worker()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     server.daemon_threads = True
     url = f"http://127.0.0.1:{args.port}"

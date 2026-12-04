@@ -12,7 +12,7 @@ from functools import lru_cache
 import cv2
 
 from adapters import PROJECT_DIR
-from databases import newest_db
+from databases import ensure_column, newest_db, table_exists
 
 OCR_LANGUAGES = "pol+eng"
 MIN_CONFIDENCE = 70
@@ -91,42 +91,49 @@ def resolve(database_path, path):
     return None
 
 
-def run(database_path, redo=False):
-    if not available():
-        print(f"  OCR pominięty: brak programu tesseract z językiem polskim (zainstaluj: {INSTALL_HINT})")
-        return 0
-    db = sqlite3.connect(database_path, timeout=30)
-    try:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'image_analysis'").fetchone():
-            print("  OCR pominięty: brak tabeli image_analysis (najpierw analiza zdjęć)")
+class TextRecognizer:
+    def __init__(self, database_path, redo=False):
+        self.database_path = database_path
+        self.redo = redo
+        self.engine = None
+
+    def recognize(self, connection, rowid, path):
+        image_path = resolve(self.database_path, path)
+        try:
+            text = read_text(image_path) if image_path else None
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"    OCR błąd {path}: {error}")
+            connection.execute("UPDATE image_analysis SET ocr_model = ? WHERE rowid = ?", (f"{self.engine}: błąd {error}"[:300], rowid))
+            connection.commit()
+            return False
+        connection.execute("UPDATE image_analysis SET ocr_text = ?, ocr_model = ? WHERE rowid = ?", (text or "", self.engine, rowid))
+        connection.commit()
+        return bool(text)
+
+    def run(self):
+        if not available():
+            print(f"  OCR pominięty: brak programu tesseract z językiem polskim (zainstaluj: {INSTALL_HINT})")
             return 0
-        existing = {row[1] for row in db.execute("PRAGMA table_info(image_analysis)")}
-        for column in ("ocr_text", "ocr_model"):
-            if column not in existing:
-                db.execute(f"ALTER TABLE image_analysis ADD COLUMN {column}")
-        condition = "" if redo else "WHERE ocr_text IS NULL"
-        rows = db.execute(f"SELECT rowid, path FROM image_analysis {condition}").fetchall()
-        model, with_text = engine_name(), 0
-        for number, (rowid, path) in enumerate(rows, 1):
-            print(f"  [postęp] OCR {number}/{len(rows)}")
-            image_path = resolve(database_path, path)
-            try:
-                text = read_text(image_path) if image_path else None
-            except (OSError, subprocess.SubprocessError) as error:
-                print(f"    OCR błąd {path}: {error}")
-                db.execute("UPDATE image_analysis SET ocr_model = ? WHERE rowid = ?", (f"{model}: błąd {error}"[:300], rowid))
-                db.commit()
-                continue
-            db.execute("UPDATE image_analysis SET ocr_text = ?, ocr_model = ? WHERE rowid = ?", (text or "", model, rowid))
-            with_text += bool(text)
-            db.commit()
-            if number % 50 == 0:
-                print(f"  OCR: {number}/{len(rows)} obrazów, z tekstem {with_text}")
-        db.commit()
-        print(f"  OCR: przetworzono {len(rows)} obrazów, tekst znaleziono na {with_text}")
-        return with_text
-    finally:
-        db.close()
+        connection = sqlite3.connect(self.database_path, timeout=30)
+        try:
+            if not table_exists(connection, "image_analysis"):
+                print("  OCR pominięty: brak tabeli image_analysis (najpierw analiza zdjęć)")
+                return 0
+            for column in ("ocr_text", "ocr_model"):
+                ensure_column(connection, "image_analysis", column, "")
+            condition = "" if self.redo else "WHERE ocr_text IS NULL"
+            rows = connection.execute(f"SELECT rowid, path FROM image_analysis {condition}").fetchall()
+            self.engine, with_text = engine_name(), 0
+            for number, (rowid, path) in enumerate(rows, 1):
+                print(f"  [postęp] OCR {number}/{len(rows)}")
+                with_text += self.recognize(connection, rowid, path)
+                if number % 50 == 0:
+                    print(f"  OCR: {number}/{len(rows)} obrazów, z tekstem {with_text}")
+            connection.commit()
+            print(f"  OCR: przetworzono {len(rows)} obrazów, tekst znaleziono na {with_text}")
+            return with_text
+        finally:
+            connection.close()
 
 
 def main():
@@ -135,7 +142,7 @@ def main():
     parser.add_argument("--redo", action="store_true", help="przelicz także obrazy już przetworzone")
     args = parser.parse_args()
     database_path = args.db or newest_db()
-    run(database_path, args.redo)
+    TextRecognizer(database_path, args.redo).run()
 
 
 if __name__ == "__main__":

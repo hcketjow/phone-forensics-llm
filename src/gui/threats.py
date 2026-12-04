@@ -25,9 +25,9 @@ CONTEXT_MESSAGES = 3
 
 def cache():
     os.makedirs(APP_DIR, exist_ok=True)
-    db = sqlite3.connect(CACHE_PATH, timeout=30)
-    db.execute("CREATE TABLE IF NOT EXISTS assessment (hash TEXT PRIMARY KEY, kind TEXT)")
-    return db
+    database = sqlite3.connect(CACHE_PATH, timeout=30)
+    database.execute("CREATE TABLE IF NOT EXISTS assessment (hash TEXT PRIMARY KEY, kind TEXT)")
+    return database
 
 
 def text_hash(record):
@@ -71,13 +71,13 @@ def render(item):
 
 
 def remembered():
-    with cache() as db:
-        return dict(db.execute("SELECT hash, kind FROM assessment"))
+    with cache() as database:
+        return dict(database.execute("SELECT hash, kind FROM assessment"))
 
 
 def remember(rated):
-    with cache() as db:
-        db.executemany("INSERT OR REPLACE INTO assessment VALUES (?, ?)", rated.items())
+    with cache() as database:
+        database.executemany("INSERT OR REPLACE INTO assessment VALUES (?, ?)", rated.items())
 
 
 def first_look(items, ask_model, emit):

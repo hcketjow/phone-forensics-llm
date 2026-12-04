@@ -87,19 +87,19 @@ def forced_domains(profile):
             for feature, columns in profile["columns"].items() if feature in FORCED_DOMAINS}
 
 
-def load_profile_records(db, copy_table, kind):
+def load_profile_records(database, copy_table, kind):
     lower_bound, upper_bound = copy_table + ":", copy_table + ";"
     if kind.startswith("key-value"):
         merged = {}
-        for key, value in db.execute("SELECT key, value FROM settings WHERE artifact >= ? AND artifact < ?",
-                                     (lower_bound, upper_bound)):
+        for key, value in database.execute("SELECT key, value FROM settings WHERE artifact >= ? AND artifact < ?",
+                                           (lower_bound, upper_bound)):
             if key is not None:
                 merged.setdefault(str(key), value)
         return [(copy_table, merged)] if merged else []
     records = []
     for table in ("events", "app_data"):
-        for artifact, data in db.execute(f"SELECT artifact, data FROM {table} WHERE artifact >= ? AND artifact < ? "
-                                         f"LIMIT {PROFILE_RECORDS}", (lower_bound, upper_bound)):
+        for artifact, data in database.execute(f"SELECT artifact, data FROM {table} WHERE artifact >= ? AND artifact < ? "
+                                               f"LIMIT {PROFILE_RECORDS}", (lower_bound, upper_bound)):
             try:
                 records.append((artifact, json.loads(data)))
             except (TypeError, ValueError):
@@ -107,6 +107,6 @@ def load_profile_records(db, copy_table, kind):
     return records
 
 
-def profile_catalog(db, tables):
-    return {table["copy_table"]: profile_records(load_profile_records(db, table["copy_table"], table["kind"]))
+def profile_catalog(database, tables):
+    return {table["copy_table"]: profile_records(load_profile_records(database, table["copy_table"], table["kind"]))
             for table in tables}

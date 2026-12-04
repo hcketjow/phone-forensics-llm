@@ -709,7 +709,10 @@ function bubbleHtml(phone, message) {
     html += `<div class="hint small">📎 ${escapeHtml(message.attachment.split("/").pop())} (brak pliku w ekstrakcji)</div>`;
   }
   if (message.transcription) html += `<div class="tr">🎙 ${escapeHtml(message.transcription)}${message.transcription_translated && message.transcription_translated !== message.transcription ? `<br>PL: ${escapeHtml(message.transcription_translated)}` : ""}</div>`;
-  const status = [message.method.includes("adapter") ? null : message.method.includes("aleapp") ? "znalezione tylko przez ALEAPP" : "znalezione tylko przez agenta", message.notes, message.read_utc ? `odczytano ${message.read_utc.slice(0, 16)}` : null].filter(Boolean).join(" · ");
+  const methods = message.method.split("+");
+  const origin = methods.includes("adapter") ? (methods.includes("aleapp") ? "potwierdzone przez ALEAPP" : null)
+    : methods.includes("aleapp") ? "znalezione tylko przez ALEAPP" : "znalezione tylko przez agenta";
+  const status = [origin, message.notes, message.read_utc ? `odczytano ${message.read_utc.slice(0, 16)}` : null].filter(Boolean).join(" · ");
   html += `<div class="meta">${formatTime(message.time)}${status ? " · " + escapeHtml(status) : ""}</div>`;
   return html;
 }

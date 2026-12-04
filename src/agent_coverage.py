@@ -50,9 +50,9 @@ CHECKS = (
 )
 
 
-def keys(db, sql, key):
+def keys(database, sql, key):
     try:
-        return {value for value in (key(*row) for row in db.execute(sql)) if value}
+        return {value for value in (key(*row) for row in database.execute(sql)) if value}
     except sqlite3.OperationalError:
         return None
 
@@ -62,11 +62,11 @@ def media_names(values):
 
 
 def coverage(database_path):
-    db = sqlite3.connect(database_path, timeout=30)
+    database = sqlite3.connect(database_path, timeout=30)
     rows = []
     try:
         for name, reference_sql, agent_sql, key in CHECKS:
-            reference, found = keys(db, reference_sql, key), keys(db, agent_sql, key)
+            reference, found = keys(database, reference_sql, key), keys(database, agent_sql, key)
             if name == "media":
                 reference, found = media_names(reference), media_names(found)
             if reference is None:
@@ -75,14 +75,14 @@ def coverage(database_path):
             matched = len(reference & found)
             rows.append((name, len(reference), matched, round(100 * matched / len(reference), 1) if reference else None,
                          len(found - reference)))
-        db.execute(f"DROP TABLE IF EXISTS {COVERAGE_TABLE}")
-        db.execute(f"""CREATE TABLE {COVERAGE_TABLE} (checked_at, area, adapter_values INTEGER, found_by_agents INTEGER,
+        database.execute(f"DROP TABLE IF EXISTS {COVERAGE_TABLE}")
+        database.execute(f"""CREATE TABLE {COVERAGE_TABLE} (checked_at, area, adapter_values INTEGER, found_by_agents INTEGER,
             percent REAL, only_agents INTEGER)""")
         checked_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        db.executemany(f"INSERT INTO {COVERAGE_TABLE} VALUES (?, ?, ?, ?, ?, ?)", [(checked_at, *row) for row in rows])
-        db.commit()
+        database.executemany(f"INSERT INTO {COVERAGE_TABLE} VALUES (?, ?, ?, ?, ?, ?)", [(checked_at, *row) for row in rows])
+        database.commit()
     finally:
-        db.close()
+        database.close()
     return rows
 
 

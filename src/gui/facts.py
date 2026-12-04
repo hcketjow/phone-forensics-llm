@@ -20,9 +20,10 @@ def links(tools):
     names = {phone["id"]: phone["name"] for phone in tools.phones}
     lines = []
     for link in network["direct"]:
-        a, b = names[link["phone_a"]], names[link["phone_b"]]
-        lines.append(f"{a} ({tools.owner_name(a)}) i {b} ({tools.owner_name(b)}) komunikowały się bezpośrednio: {link['count']} wiadomości o tej samej treści "
-                     f"wysłanych w jednym i odebranych w drugim, {link['calls']} połączeń w rejestrze {a}.")
+        first_phone, second_phone = names[link["phone_a"]], names[link["phone_b"]]
+        lines.append(f"{first_phone} ({tools.owner_name(first_phone)}) i {second_phone} ({tools.owner_name(second_phone)}) komunikowały się bezpośrednio: "
+                     f"{link['count']} wiadomości o tej samej treści wysłanych w jednym i odebranych w drugim, "
+                     f"{link['calls']} połączeń w rejestrze {first_phone}.")
         lines += [f"- {example['time']}, z telefonu {example['from']}: „{example['text']}”" for example in link["examples"][:3]]
     shared = [node for node in network["nodes"] if node.get("shared")]
     lines.append("Wspólne kontakty z wymianą wiadomości lub połączeń: " + ("; ".join(f"{node['label']} ({node['key']})" for node in shared) or "brak"))
