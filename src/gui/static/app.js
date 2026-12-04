@@ -1176,9 +1176,12 @@ function listHtml(lines) {
   return `<ul class="answer-list">${visible}</ul>${rest.length ? `<details class="more-items"><summary>Pokaż pozostałe ${rest.length}</summary><ul class="answer-list">${rest.map(itemHtml).join("")}</ul></details>` : ""}`;
 }
 
+const IMAGE_MARK = "@@obraz ";
+const withoutImageMarks = (text) => text.split("\n").filter((line) => !line.startsWith(IMAGE_MARK)).join("\n").trimEnd();
+
 function answerHtml(text) {
   const method = answerMethod(text);
-  const notes = [], sources = [], blocks = [], found = [];
+  const notes = [], sources = [], blocks = [], found = [], pictures = [];
   let list = [], missed = null;
   const flush = () => { if (list.length) { if (missed) { blocks.push(`<details class="more-items missed"><summary>${escapeHtml(missed)}</summary>${listHtml(list)}</details>`); missed = null; } else blocks.push(listHtml(list)); list = []; } };
   const merged = text.split("\n").reduce((lines, line) => {
@@ -1190,6 +1193,7 @@ function answerHtml(text) {
     const line = raw.trim();
     const source = line.match(/^#(\d+) (.*)$/);
     if (!line || /^Źródła( \(dosłownie z bazy\))?:$/.test(line)) return;
+    if (line.startsWith(IMAGE_MARK)) { try { pictures.push(JSON.parse(line.slice(IMAGE_MARK.length))); } catch (error) { /* uszkodzony znacznik */ } return; }
     if (source) { sources.push(`<li id="source-${source[1]}" data-source="${source[1]}"><span class="source-chip static">${source[1]}</span><span>${inlineHtml(source[2].replace(/^- /, ""))}</span></li>`); return; }
     if (/Odpowiedź złożona przez kod|Zdania napisał Bielik|Streszczenie napisał model|kategorię przypisał Bielik|Przeszukano cały indeks|^Usunięto \d+ zdań|^Literówki odczytano|Godziny w czasie telefonu/.test(line)) { notes.push(line); return; }
     if (line.startsWith("· ")) { found.push(`- ${line.slice(2)}`); return; }
@@ -1207,6 +1211,8 @@ function answerHtml(text) {
   return `<div class="answer-head"><span class="answer-name">Bielik</span>${method ? `<span class="method ${method.key}" title="${method.title}">${method.label}</span>` : ""}
       <button type="button" class="copy-answer" title="Kopiuj odpowiedź" aria-label="Kopiuj odpowiedź">${icon("copy")}</button></div>
     <div class="answer-body">${blocks.join("")}</div>
+    ${pictures.length ? `<div class="answer-images">${pictures.map((picture) => `<figure><img loading="lazy" src="${fileUrl(picture.phone, picture.path)}"
+        data-name="${escapeHtml(picture.name)}" data-device="${escapeHtml(picture.device || "")}" alt="${escapeHtml(picture.name)}"><figcaption>${escapeHtml(picture.name)}</figcaption></figure>`).join("")}</div>` : ""}
     ${sources.length ? `<details class="sources"><summary>Źródła z bazy (${sources.length})</summary><ul>${sources.join("")}</ul></details>` : ""}
     ${found.length ? `<details class="sources found"><summary>Wszystkie znalezione wpisy (${found.length})</summary>${listHtml(found)}</details>` : ""}
     ${notes.length ? `<div class="answer-notes">${notes.map((note) => `<div>${inlineHtml(note)}</div>`).join("")}</div>` : ""}`;
@@ -1214,8 +1220,13 @@ function answerHtml(text) {
 
 function wireAnswer(element, text) {
   findElement(".copy-answer", element).onclick = async () => {
-    try { await navigator.clipboard.writeText(text); toast("Skopiowano odpowiedź"); } catch (error) { toast("Nie udało się skopiować", true); }
+    try { await navigator.clipboard.writeText(withoutImageMarks(text)); toast("Skopiowano odpowiedź"); } catch (error) { toast("Nie udało się skopiować", true); }
   };
+  element.querySelectorAll(".answer-images img").forEach((image) => {
+    image.onclick = () => modal({ title: image.dataset.name, cancel: null, confirm: "Zamknij",
+      html: `<img class="image-full" src="${image.src}" alt=""><p class="hint small">${escapeHtml(image.dataset.device)}</p>` });
+    image.onerror = () => { image.closest("figure").classList.add("missing"); image.alt = "plik niedostępny"; };
+  });
   element.querySelectorAll("button.source-chip").forEach((chip) => {
     chip.onclick = () => {
       const details = findElement(".sources", element), target = details && findElement(`li[data-source="${chip.dataset.source}"]`, details);

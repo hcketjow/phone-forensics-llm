@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from datetime import date
 
 import requests
@@ -7,6 +8,10 @@ import requests
 from gui import analysis, clusters, facts, owners, periods, pictures, places, quotes, rag, records, spelling, talks, threats, traces
 from gui.timeframe import Timeframe, detect_hours, phone_zone
 from ollama_env import estimate_tokens, was_truncated
+
+IMAGE_NAME = re.compile(r"[\w.-]+\.(?:jpe?g|png|webp|gif|heic)\b", re.IGNORECASE)
+MAX_SHOWN_IMAGES = 12
+IMAGE_MARK = "@@obraz "
 
 
 class CaseTools:
@@ -69,7 +74,32 @@ def ask(endpoint, model, prompt, options, schema=None):
 def answer(case, question, history, rules, endpoint, model, options, emit, period=None, auto_period=True):
     question, changes = spelling.corrected(question)
     text = reply(case, question, history, rules, endpoint, model, options, emit, period, auto_period)
-    return text + (f"\n\nLiterówki odczytano: {', '.join(changes)}." if changes else "")
+    return text + (f"\n\nLiterówki odczytano: {', '.join(changes)}." if changes else "") + shown_images(case, text)
+
+
+def shown_images(case, text):
+    """Dopisuje pliki zdjęć wymienionych w odpowiedzi, żeby czat mógł je pokazać (linie „@@obraz {json}”)."""
+    phones = [phone for phone in case["phones"] if phone.get("db_path") and os.path.exists(phone["db_path"]) and records.ready(phone["db_path"])]
+    wanted = []
+    for line in text.split("\n"):
+        for name in IMAGE_NAME.findall(line):
+            named = [phone for phone in phones if phone["name"] in line]
+            wanted.append((name, named or phones))
+    if not wanted:
+        return ""
+    paths, marks, seen = {}, [], set()
+    for name, candidates in wanted:
+        for phone in candidates:
+            if phone["id"] not in paths:
+                paths[phone["id"]] = {image["nazwa"]: records.file_path(image) for image in records.images(phone["db_path"])}
+            path = paths[phone["id"]].get(name)
+            if path and (phone["id"], path) not in seen:
+                seen.add((phone["id"], path))
+                marks.append(IMAGE_MARK + json.dumps({"phone": phone["id"], "path": path, "name": name, "device": phone["name"]}, ensure_ascii=False))
+                break
+        if len(marks) >= MAX_SHOWN_IMAGES:
+            break
+    return "\n\n" + "\n".join(marks) if marks else ""
 
 
 def reply(case, question, history, rules, endpoint, model, options, emit, period=None, auto_period=True):
@@ -90,7 +120,7 @@ def reply(case, question, history, rules, endpoint, model, options, emit, period
     found = (owners.is_owner_question(question, history) and owners.answer(question, tools.phones) or quotes.answer(question, tools) or traces.answer(question, tools)
              or threats.answer(question, tools, ask_model, emit) or pictures.answer(question, tools) or facts.answer(question, tools)
              or places.answer(question, tools) or talks.answer(question, tools, ask_model, emit))
-    dialog = "\n".join(f"{'Śledczy' if message['role'] == 'user' else 'Asystent'}: {analysis.clip(message['content'], 300)}"
+    dialog = "\n".join(f"{'Śledczy' if message['role'] == 'user' else 'Asystent'}: {analysis.clip(message['content'].split(chr(10) + IMAGE_MARK)[0], 300)}"
                        for message in history[-2:])
     header = case_header(case, tools)
     if found and found.startswith("Streszczenie ("):

@@ -20,6 +20,9 @@ USER_IMAGES = re.compile(r"/(?:media|storage/emulated)/\d+/(?!Android/(?:data|ob
 NOT_PHOTOS = re.compile(r"(?i)sticker|/\.thumbnails/")
 INFERENCE_CLAUSE = re.compile(r"(?i),?\s*co\s+(?:potwierdza|wskazuje|sugeruje|oznacza|świadczy)[^.]*")
 INFERENCE = re.compile(r"mozna (?:stwierdzic|wnioskowac|uznac|przypuszczac)|na podstawie|swiadcz\w*|suger\w*|prawdopodobnie|zapewne|wskazuj\w*|potwierdz\w*|moze byc|moga byc|byc moze|wszystkie \w+ sa\b|wynika z")
+ABSENCE = re.compile(r"\bnie ma (?:w tym|w nich|tu|tam|zadn|slad|oznak|mowy|nic)|\bbrak (?:w tym|oznak|slad|dowod|informacj|wzmian)|\bnic nie (?:wskazuje|swiadczy|sugeruje|mowi)"
+                     r"|\bnie (?:wynika|wspomina|pojawia sie|widac|wyraza|okazuje)|\bzaden (?:wpis|z wpisow)|\bnie znaleziono|\bnie dotycz")
+META_STEMS = ("rozmo", "wiado", "pisa", "napis", "mowi", "powie", "kiedyk", "wynik", "takie", "whats", "messe", "teleg", "signa", "czate", "sms")
 DETAIL = re.compile(r"\w+\.(?:jpe?g|png|webp|opus|mp4|pdf)\b|\b\d{7,}\b|\b\d{1,2}:\d{2}\b|\b\d{4}-\d{2}-\d{2}\b")
 WEEKDAYS = (("poniedzial", "monday"), ("wtor", "tuesday"), ("srod", "wednesday"), ("czwart", "thursday"), ("piat", "friday"), ("sobot", "saturday"), ("niedziel", "sunday"))
 PROPER_NAME = re.compile(r"(?<![.!?:„\"'(] )(?<!^)\b[A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]{3,}")
@@ -235,6 +238,23 @@ def without_inference(text, item):
     return None if any(match.group(0) not in known for match in INFERENCE.finditer(analysis.strip_pl(text))) else text
 
 
+def claims_absence(text, item):
+    known = analysis.strip_pl(f"{item['text']} {item['translated'] or ''}")
+    return any(match.group(0) not in known for match in ABSENCE.finditer(analysis.strip_pl(text)))
+
+
+def off_topic(text, item, question, known):
+    """Zdanie używa słowa z pytania (np. „zazdrość”), którego nie ma w cytowanym wpisie – to ocena modelu, nie treść wpisu."""
+    names = {analysis.strip_pl(part)[:4] for labels in known.values() for label in labels for part in people.NAME_WORD.findall(label)}
+    source, words = analysis.strip_pl(f"{item['text']} {item['translated'] or ''}"), people.NAME_WORD.findall(analysis.strip_pl(text))
+    for stem in analysis.keywords(question)[0]:
+        if stem[:4] in names or stem.startswith(META_STEMS):
+            continue
+        if any(word.startswith(stem[:5]) for word in words) and stem[:5] not in source:
+            return True
+    return False
+
+
 def names_present(text, item, tools, known):
     source = people.NAME_WORD.findall(f"{item['text']} {item['translated'] or ''}")
     source += [part for phone in tools.phones if phone["name"] in item["text"] for part in people.NAME_WORD.findall(tools.owner_name(phone["name"]))]
@@ -284,7 +304,7 @@ def reason_to_reject(text, item, tools, known, scope):
     return None
 
 
-def checked(result, numbered, tools, scope=None):
+def checked(result, numbered, tools, scope=None, question=None):
     kept, rejected, known = [], [], people.known_people(tools.phones, tools.owner_list())
     for sentence in result.get("zdania", []):
         item = numbered.get(sentence.get("zrodlo"))
@@ -297,7 +317,9 @@ def checked(result, numbered, tools, scope=None):
             rejected.append((written_text, None, "cytatu nie ma we wpisach"))
             continue
         text = without_inference(written_text, item)
-        reason = reason_to_reject(text, item, tools, known, scope) if text else "zawiera przypuszczenie lub wniosek"
+        reason = (reason_to_reject(text, item, tools, known, scope) if text else "zawiera przypuszczenie lub wniosek") or (
+            "twierdzi, że czegoś nie ma – jeden wpis tego nie dowodzi" if claims_absence(text, item) else None) or (
+            "ocenia wpis słowem z pytania, którego we wpisie nie ma" if question and off_topic(text, item, question, known) else None)
         if reason:
             rejected.append((written_text, item, reason))
         else:
@@ -395,20 +417,23 @@ def answer(question, tools, header, rules, dialog, ask_model, emit):
     documents, best = search(f"{question} {dialog[-300:]}" if dialog and len(question) < 30 else question, tools, emit)
     numbered, text = evidence(documents, tools.timeframe, EVIDENCE_TOKENS)
     scope = f"{len(documents)} trafień{tools.timeframe.describe()}, do modelu {len(numbered)} wpisów"
-    nothing = f"W danych nie znalazłem odpowiedzi na to pytanie ({scope}). To nie dowód, że czegoś nie było."
+    nothing = f"Nie wiem. W danych nie znalazłem odpowiedzi na to pytanie ({scope}). To nie dowód, że czegoś nie było."
     if not numbered or (best and best < MIN_SIMILARITY and not analysis.keywords(question)[0]):
         return nothing
     emit(status=f"Znaleziono {len(documents)} fragmentów – Bielik pisze odpowiedź…")
     prompt = (f"{rules}\n\n{header}\n\n" + (f"DOTYCHCZASOWA ROZMOWA:\n{dialog}\n\n" if dialog else "")
               + f"WPISY Z TELEFONÓW (numer w nawiasie to źródło):\n{text}\n\nPYTANIE: {question}")
     result = ask_model(prompt, SCHEMA)
-    kept, rejected = checked(result, numbered, tools)
+    kept, rejected = checked(result, numbered, tools, question=question)
+    if kept and len(rejected) >= len(kept):
+        rejected += [(text, item, "większość odpowiedzi była bez pokrycia") for text, item in kept]
+        kept = []
     dropped, pointed = len(rejected), list({id(item): item for _, item, _ in rejected if item}.values())
     removed = f"\n\nUsunięto {dropped} zdań bez pokrycia w danych." if dropped else ""
     if not result.get("jest_odpowiedz", True) or not kept and not pointed:
         return nothing + removed
     if not kept:
-        return ("Nie mam zdania zgodnego z danymi, ale te wpisy Bielik wskazał jako związane z pytaniem (dosłownie z bazy):\n"
+        return ("Nie wiem – Bielik nie napisał odpowiedzi zgodnej z danymi. Te wpisy Bielik wskazał jako związane z pytaniem (dosłownie z bazy):\n"
                 + "\n".join(f"- {item['text']}" for item in pointed) + f"{removed}\n\nOceń je samodzielnie. Przeszukano cały indeks: {scope}. "
                 f"Godziny w czasie telefonu ({tools.timeframe.zone}).")
     return (f"{written(kept, dropped)}\n\nZdania napisał Bielik; cytat każdego sprawdzono z bazą, sensu nie. "
