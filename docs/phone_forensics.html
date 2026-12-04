@@ -249,12 +249,12 @@
       <article class="step">
         <span class="number">1</span>
         <h3>Ekstrakcja</h3>
-        <p>Odczyt katalogu telefonu, adaptery znanych baz i — domyślnie — ALEAPP.</p>
+        <p>Odczyt katalogu telefonu i adaptery znanych baz. Na Linuksie dodatkowo ALEAPP.</p>
       </article>
       <article class="step">
         <span class="number">2</span>
         <h3>Zdjęcia</h3>
-        <p>Analiza obrazów i OCR. Można pominąć cały etap flagą <code>--skip-images</code>.</p>
+        <p>Opisy i obiekty na zdjęciach (BLIP, YOLO) oraz OCR Tesseractem. Cały etap pomija <code>--skip-images</code>.</p>
       </article>
       <article class="step">
         <span class="number">3</span>
@@ -264,7 +264,7 @@
       <article class="step">
         <span class="number">4</span>
         <h3>Tłumaczenie i porządkowanie</h3>
-        <p>Opcjonalne tłumaczenie Bielikiem, a następnie budowa wspólnych tabel <code>dane_*</code>.</p>
+        <p>Tłumaczenie Bielikiem (pomija je <code>--skip-translation</code>), a na końcu budowa wspólnych tabel <code>dane_*</code>.</p>
       </article>
     </div>
     <p>
@@ -322,8 +322,8 @@ python src/agents.py "/ścieżka/do/data.db" --agents lokalizacje,osoby</code></
           </tr>
           <tr>
             <td>ALEAPP</td>
-            <td>Dodatkowe artefakty systemu i aplikacji</td>
-            <td>Uruchamiany przez pipeline, chyba że podano <code>--skip-aleapp</code>.</td>
+            <td>Te same wiadomości, połączenia, kontakty, konta i historia co w adapterach, a do tego reakcje i usunięte lub edytowane wiadomości WhatsApp, schowek klawiatury Samsung, Gmail oraz wyszukiwania w Google, Sklepie Play i Ustawieniach</td>
+            <td>Pipeline uruchamia go bez dostępu do sieci i z ekstrakcją tylko do odczytu. Wymaga Linuksa z programami <code>aleapp</code> i <code>unshare</code>; bez nich etap jest pomijany. Wyłącza go <code>--skip-aleapp</code>.</td>
           </tr>
           <tr>
             <td>Dekodery</td>
@@ -343,6 +343,21 @@ python src/agents.py "/ścieżka/do/data.db" --agents lokalizacje,osoby</code></
         </tbody>
       </table>
     </div>
+    <h3>Podwójny odczyt: adaptery i ALEAPP</h3>
+    <p>
+      Wiadomości, połączenia, kontakty, konta i historię przeglądania czytają dwa
+      niezależne narzędzia. Jeśli oba znajdą ten sam rekord, w tabeli
+      <code>dane_*</code> dostaje on metodę <code>adapter+aleapp</code>, a w GUI
+      dopisek „potwierdzone przez ALEAPP”. Rekord, który znalazł tylko ALEAPP,
+      jest oznaczony „znalezione tylko przez ALEAPP”.
+    </p>
+    <p>
+      Tabela <code>dane_zgodnosc_aleapp</code> podaje dla każdego rodzaju danych,
+      ile rekordów znalazły oba źródła, ile tylko adapter, a ile tylko ALEAPP,
+      oraz jaki procent jest potwierdzony. Te same liczby pipeline wypisuje
+      w logu. Dzięki temu widać, czy ALEAPP coś dokłada i czy adaptery czegoś
+      nie gubią.
+    </p>
   </section>
 
   <section id="agenci">
@@ -382,6 +397,8 @@ python src/agents.py "/ścieżka/do/data.db" --agents lokalizacje,osoby</code></
         <p>
           <code>src/unified.py</code> łączy dane adapterów, ALEAPP, dekoderów,
           mediów i agentów w tabele <code>dane_*</code>, używane przez GUI.
+          Przy okazji sprawdza, czy żaden wiersz ani wartość ze źródeł nie
+          zginęły (<code>dane_kontrola</code>); jeśli tak, wycofuje całą budowę.
         </p>
       </article>
     </div>
@@ -405,6 +422,16 @@ python src/agents.py "/ścieżka/do/data.db" --agents lokalizacje,osoby</code></
             <td>Czy poprawnie rozpoznano osobę, okres i rodzaj danych.</td>
           </tr>
           <tr>
+            <td>Groźby i obelgi</td>
+            <td>Bielik ocenia każdą wiadomość, a wskazane drugi raz w kontekście; kod podaje treść i autora prosto z bazy. Oceny są zapamiętywane.</td>
+            <td>Samą ocenę: czy to naprawdę groźba, czy żart lub cytat.</td>
+          </tr>
+          <tr>
+            <td>Schowek, usunięte i edytowane wiadomości, reakcje, poczta</td>
+            <td>Kod odczytuje dane z ALEAPP i wypisuje je dosłownie, bez modelu.</td>
+            <td>Schowek nie mówi, kto napisał tekst ani czy go wysłano; treści sprzed usunięcia lub edycji nie ma w danych.</td>
+          </tr>
+          <tr>
             <td>Pytanie otwarte</td>
             <td>RAG łączy wyszukiwanie pełnotekstowe z wyszukiwaniem semantycznym, jeśli dostępne są embeddingi.</td>
             <td>Czy wybrane fragmenty odpowiadają na pytanie, a nie tylko zawierają podobne słowa.</td>
@@ -418,9 +445,20 @@ python src/agents.py "/ścieżka/do/data.db" --agents lokalizacje,osoby</code></
       </table>
     </div>
     <p>
-      W ścieżce RAG Bielik dostaje wybrane wpisy, a odpowiedź ma odwoływać się
-      do źródeł. Kod sprawdza cytaty i usuwa zdania, których nie da się powiązać
-      z oryginalnym tekstem. Taka kontrola ogranicza błędy, ale nie dowodzi,
+      W ścieżce RAG Bielik dostaje wybrane wpisy, a każde zdanie odpowiedzi musi
+      wskazywać wpis i dosłowny cytat. Kod usuwa zdanie, gdy:
+    </p>
+    <ul>
+      <li>cytatu nie ma we wpisie albo zdanie znaczy coś innego niż wpis,</li>
+      <li>zawiera przypuszczenie lub wniosek, którego wpis nie mówi,</li>
+      <li>twierdzi, że czegoś nie było — jeden wpis tego nie dowodzi,</li>
+      <li>ocenia wpis słowem z pytania, którego we wpisie nie ma (np. „zazdrość”).</li>
+    </ul>
+    <p>
+      Jeśli usuniętych zdań jest co najmniej tyle, ile zostało, czat odpowiada
+      „Nie wiem” i pokazuje tylko wpisy, które Bielik uznał za związane
+      z pytaniem. Gdy odpowiedź wymienia plik zdjęcia, czat wyświetla je pod
+      odpowiedzią (najwyżej 12). Taka kontrola ogranicza błędy, ale nie dowodzi,
       że interpretacja modelu jest prawidłowa.
     </p>
     <p>
@@ -440,6 +478,11 @@ python src/agents.py "/ścieżka/do/data.db" --agents lokalizacje,osoby</code></
             <td>Dane z obsługiwanej bazy</td>
             <td>Reguła adaptera i rekord w SQLite ze ścieżką do źródła.</td>
             <td>Błąd w regule lub różnica wersji aplikacji może dać błędny albo niepełny wynik.</td>
+          </tr>
+          <tr>
+            <td>Rekord potwierdzony przez ALEAPP</td>
+            <td>Dwa niezależne narzędzia odczytały ten sam rekord.</td>
+            <td>Oba mogą czytać tę samą błędnie zapisaną bazę aplikacji; zgodność nie zastępuje sprawdzenia źródła.</td>
           </tr>
           <tr>
             <td>Dane znalezione przez agenta</td>
@@ -499,15 +542,38 @@ python src/agents.py "/ścieżka/do/data.db" --agents lokalizacje,osoby</code></
         <thead><tr><th>Plik lub katalog</th><th>Rola</th></tr></thead>
         <tbody>
           <tr><td><code>src/pipeline.py</code></td><td>Kolejność etapów, parametry i katalog wynikowy.</td></tr>
-          <tr><td><code>src/adapters.py</code></td><td>Adaptery znanych baz, definicje tabel i widoków SQLite.</td></tr>
+          <tr><td><code>src/adapters.py</code></td><td>Adaptery znanych baz, ustawienia modeli, definicje tabel i widoków SQLite.</td></tr>
           <tr><td><code>src/collect_extracted_data.py</code></td><td>Ekstrakcja danych i przygotowanie kopii tabel.</td></tr>
+          <tr><td><code>src/aleapp.py</code></td><td>Uruchomienie ALEAPP w odizolowanym środowisku i import jego wyników do tabel <code>aleapp_*</code>.</td></tr>
+          <tr><td><code>src/images.py</code>, <code>src/ocr.py</code></td><td>Klasy <code>ImageAnalyzer</code> (BLIP, YOLO) i <code>TextRecognizer</code> (Tesseract).</td></tr>
+          <tr><td><code>src/transcription.py</code>, <code>src/translation.py</code></td><td>Klasy <code>Transcriber</code> (Whisper) i <code>Translator</code> (Bielik, z kontrolą jakości przekładu).</td></tr>
           <tr><td><code>src/agents.py</code>, <code>src/agent_domains.py</code></td><td>Wyszukiwanie dodatkowych danych i definicje dziedzin.</td></tr>
           <tr><td><code>src/content_profile.py</code>, <code>src/agent_fields.py</code></td><td>Profil treści i czyszczenie oraz walidacja wartości.</td></tr>
           <tr><td><code>src/agent_clusters.py</code>, <code>src/agent_memory.py</code></td><td>Indeks, łączenie wyników i pamięć decyzji.</td></tr>
-          <tr><td><code>src/unified.py</code></td><td>Budowa wspólnych tabel <code>dane_*</code>.</td></tr>
-          <tr><td><code>src/gui/</code></td><td>GUI, przegląd rekordów, wyszukiwanie i rozmowa.</td></tr>
+          <tr><td><code>src/unified.py</code></td><td>Budowa wspólnych tabel <code>dane_*</code>, kontrola kompletności i podsumowanie zgodności z ALEAPP.</td></tr>
+          <tr><td><code>src/gui_app.py</code>, <code>src/gui/server.py</code></td><td>Start GUI i serwer HTTP z API.</td></tr>
+          <tr><td><code>src/gui/store.py</code>, <code>src/gui/jobs.py</code></td><td>Klasa <code>CaseStore</code> (sprawy, telefony, historia czatu) i <code>PipelineQueue</code> (kolejka przetwarzania telefonów).</td></tr>
+          <tr><td><code>src/gui/tools.py</code>, <code>src/gui/rag.py</code></td><td>Wybór drogi odpowiedzi w czacie, wyszukiwanie w indeksie sprawy i sprawdzanie zdań Bielika.</td></tr>
+          <tr><td><code>src/gui/embeddings.py</code></td><td>Klasa <code>EmbeddingCache</code>: wektory bge-m3 z pamięcią podręczną.</td></tr>
+          <tr><td><code>src/gui/</code> (pozostałe)</td><td>Zakładki GUI oraz odpowiedzi o właścicieli, wiadomości, groźby, miejsca, zdjęcia i ślady z ALEAPP.</td></tr>
           <tr><td><code>src/offline_mode.py</code></td><td>Ustawienia ograniczające połączenia bibliotek z siecią.</td></tr>
           <tr><td><code>prompts/agent_rules.md</code></td><td>Wspólne zasady przekazywane agentom.</td></tr>
+          <tr><td><code>prompts/case_chat.md</code></td><td>Zasady dla Bielika przy odpowiedziach w czacie.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h3>Gdzie leżą dane</h3>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Plik</th><th>Zawartość</th></tr></thead>
+        <tbody>
+          <tr><td><code>data/results/…/data.db</code></td><td>Wszystkie dane jednego telefonu: tabele adapterów, <code>aleapp_*</code>, <code>agent_*</code>, wspólne <code>dane_*</code> i tabele kontrolne.</td></tr>
+          <tr><td><code>data/results/…/aleapp/</code></td><td>Raport ALEAPP i jego log.</td></tr>
+          <tr><td><code>data/agent_memory.db</code></td><td>Pamięć decyzji agentów z wcześniejszych telefonów.</td></tr>
+          <tr><td><code>data/app/cases.db</code></td><td>Sprawy, telefony i historia czatu.</td></tr>
+          <tr><td><code>data/app/embeddings.db</code></td><td>Wektory tekstów używane w wyszukiwaniu po znaczeniu.</td></tr>
+          <tr><td><code>data/app/assessments.db</code></td><td>Zapamiętane oceny gróźb.</td></tr>
+          <tr><td><code>data/app/logs/</code></td><td>Logi przetwarzania telefonów uruchomionych z GUI.</td></tr>
         </tbody>
       </table>
     </div>
