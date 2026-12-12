@@ -1,9 +1,8 @@
 # Phone Forensics LLM
 
-## 1. Opis projektu
+## Opis projektu
 
-**Temat pracy inżynierskiej:** „System wspomagania analizy śledczej urządzeń mobilnych
-z wykorzystaniem modeli językowych w analizie komunikacji i danych geolokalizacyjnych”.
+**Temat pracy inżynierskiej:** „Projekt i implementacja lokalnego systemu wspomagającego analizę śledczą danych z urządzeń mobilnych z wykorzystaniem modeli językowych i multimodalnych”.
 
 Ekstrakcja telefonu z Androidem to tysiące plików i baz SQLite różnych aplikacji, których
 ręczny przegląd zajmuje śledczemu wiele godzin. System odczytuje ekstrakcję systemu plików
@@ -11,26 +10,22 @@ ręczny przegląd zajmuje śledczemu wiele godzin. System odczytuje ekstrakcję 
 bazy SQLite z czasem w UTC, wzbogaca je o transkrypcje, opisy zdjęć, tekst z obrazów
 i tłumaczenia, a następnie udostępnia w przeglądarkowym GUI z czatem, w którym model językowy
 Bielik odpowiada na pytania o sprawę na podstawie wpisów znalezionych w bazie i podaje ich
-źródła. Wszystkie modele działają lokalnie – dane z telefonów nie opuszczają komputera.
+źródła. Wszystkie modele działają lokalnie i dane z telefonów nie opuszczają komputera.
 
 ## Spis treści
 
-1. Opis projektu (powyżej)
-2. [Najważniejsze funkcje](#2-najważniejsze-funkcje)
-3. [Architektura](#3-architektura)
-4. [Wymagania](#4-wymagania)
-5. [Instalacja od zera (Ubuntu / WSL2)](#5-instalacja-od-zera-ubuntu--wsl2)
-6. [Układ katalogów i konfiguracja](#6-układ-katalogów-i-konfiguracja)
-7. [Szybki start](#7-szybki-start)
-8. [GUI](#8-gui)
-9. [Dane](#9-dane)
-10. [Ograniczenia i znane problemy](#10-ograniczenia-i-znane-problemy)
-11. [Struktura repozytorium](#11-struktura-repozytorium)
+1. [Najważniejsze funkcje](#2-najważniejsze-funkcje)
+2. [Architektura](#3-architektura)
+3. [Wymagania](#4-wymagania)
+4. [Instalacja od zera (Ubuntu / WSL2)](#5-instalacja-od-zera-ubuntu--wsl2)
+5. [Układ katalogów i konfiguracja](#6-układ-katalogów-i-konfiguracja)
+6. [Szybki start](#7-szybki-start)
+7. [GUI](#8-gui)
+8. [Dane](#9-dane)
+9. [Ograniczenia i znane problemy](#10-ograniczenia-i-znane-problemy)
+10. [Struktura repozytorium](#11-struktura-repozytorium)
 
-Szczegóły agentów LLM, pamięci decyzji i pracy offline: [docs/agenci.md](docs/agenci.md).
-Wizualny opis przepływu danych: [docs/phone_forensics.html](docs/phone_forensics.html).
-
-## 2. Najważniejsze funkcje
+## 1. Najważniejsze funkcje
 
 - **Ekstrakcja do jednej bazy** – kopiuje tabele wszystkich baz SQLite z ekstrakcji
   (ok. 1000 tabel na telefon) i odczytuje z nich adapterami wiadomości (SMS, MMS, WhatsApp),
@@ -39,7 +34,7 @@ Wizualny opis przepływu danych: [docs/phone_forensics.html](docs/phone_forensic
 - **Lokalizacje z plików binarnych** – dekodery buforów i tras Google Maps, EXIF zdjęć,
   metadanych filmów i ostatniej pozycji chipu GPS MediaTek, z oceną wiarygodności każdej pozycji.
 - **Drugie, niezależne źródło: ALEAPP** – uruchamiany bez sieci, na ekstrakcji zamontowanej
-  tylko do odczytu; dokłada m.in. schowek, reakcje, usunięte i edytowane wiadomości WhatsApp,
+  tylko do odczytu. Dokłada m.in. schowek, reakcje, usunięte i edytowane wiadomości WhatsApp,
   pocztę Gmail i wyszukiwania. Rekordy znalezione przez oba narzędzia są łączone, a zgodność
   zapisywana w osobnej tabeli.
 - **Analiza mediów** – opis sceny zdjęcia (BLIP), wykrywanie obiektów (YOLO), tekst na obrazach
@@ -53,9 +48,9 @@ Wizualny opis przepływu danych: [docs/phone_forensics.html](docs/phone_forensic
 - **Czat o sprawie** – Bielik odpowiada na pytania w języku naturalnym (RAG), a kod sprawdza
   każde zdanie odpowiedzi z cytowanym wpisem i usuwa zdania bez pokrycia w danych.
 - **Agenci LLM (opcjonalni)** – Bielik sam przegląda wszystkie tabele aplikacji i wyszukuje
-  dane, których nie obejmują adaptery (opis: [docs/agenci.md](docs/agenci.md)).
+  dane, których nie obejmują adaptery.
 
-## 3. Architektura
+## 2. Architektura
 
 ### Przepływ danych
 
@@ -86,14 +81,14 @@ i budowa wspólnych tabel). Każdy etap można też uruchomić osobno (rozdział
    zapytaniem do tabel `dane_*`. Liczby (np. liczbę wiadomości) liczy baza, nie model.
 2. Pozostałe pytania obsługuje indeks RAG sprawy (`src/gui/rag.py`): wyszukiwanie po znaczeniu
    (embeddingi bge-m3) i po słowach (SQLite FTS5), połączone metodą Reciprocal Rank Fusion.
-3. Bielik dostaje ponumerowane wpisy i pisze odpowiedź; każde zdanie musi wskazać źródło
+3. Bielik dostaje ponumerowane wpisy i pisze odpowiedź. Każde zdanie musi wskazać źródło
    i dosłowny cytat (wymuszony format JSON).
 4. Kod sprawdza każde zdanie: istnienie cytatu we wpisie, zgodność osób, dat, godzin, numerów
    i autora wiadomości z wpisem, brak przypuszczeń oraz zgodność znaczeniową z wpisem
-   (podobieństwo embeddingów). Zdania odrzucone wracają do Bielika z opisem błędu do poprawy;
-   te, które dalej się nie zgadzają, są usuwane.
+   (podobieństwo embeddingów). Zdania odrzucone wracają do Bielika z opisem błędu do poprawy.
+   Te, które dalej się nie zgadzają, są usuwane.
 5. Pod odpowiedzią GUI pokazuje źródła, wpisy, których Bielik nie opisał, i wszystkie znalezione
-   wpisy – dosłownie z bazy.
+   wpisy (dosłownie z bazy).
 
 Pytania o przebieg rozmowy dwóch osób („O czym X rozmawiał z Y?”) Bielik streszcza, czytając
 całą rozmowę partiami. Reguły odpowiedzi dla modelu są w `prompts/case_chat.md`.
@@ -117,7 +112,6 @@ całą rozmowę partiami. Reguły odpowiedzi dla modelu są w `prompts/case_chat
 | `transcription.py` | Transkrypcja nagrań głosowych (faster-whisper). |
 | `translation.py` | Tłumaczenie wiadomości, transkrypcji i opisów zdjęć na polski (Bielik) z kontrolą jakości przekładu. |
 | `unified.py` | Buduje wspólne tabele `dane_*`, łączy rekordy z różnych źródeł, oznacza duplikaty i kontroluje kompletność. |
-| `agents.py`, `agent_domains.py`, `agent_fields.py`, `content_profile.py`, `agent_memory.py`, `agent_clusters.py`, `agent_coverage.py` | Agenci LLM (opcjonalni) – opis w [docs/agenci.md](docs/agenci.md). |
 | `ollama_env.py` | Szacowanie długości promptu, wykrywanie obcięcia kontekstu, obsługa `OLLAMA_NUM_PARALLEL`. |
 | `offline_mode.py` | Ustawia zmienne środowiskowe wyłączające połączenia sieciowe bibliotek. |
 | `gui_app.py` | Punkt wejścia GUI. |
@@ -132,7 +126,7 @@ całą rozmowę partiami. Reguły odpowiedzi dla modelu są w `prompts/case_chat
 | `gui/analysis.py` | Funkcje pomocnicze (odczyt bazy tylko do odczytu, normalizacja tekstu). |
 | `gui/static/` | Interfejs w przeglądarce (HTML, JavaScript, CSS, lokalna kopia Bootstrapa). |
 
-## 4. Wymagania
+## 3. Wymagania
 
 Środowisko, w którym system przetestowano: Windows + WSL2 z Ubuntu 24.04.1, NVIDIA GeForce
 RTX 4060 8 GB (sterownik 610.60), Python 3.12.9, Ollama 0.40.1, ALEAPP 2026.5.0.
@@ -151,7 +145,7 @@ RTX 4060 8 GB (sterownik 610.60), Python 3.12.9, Ollama 0.40.1, ALEAPP 2026.5.0.
 |---|---|---|---|
 | Bielik 11B v3.0 Instruct, kwantyzacja Q4_K_M (Ollama, 6,7 GB) | `SpeakLeash/bielik-11b-v3.0-instruct:Q4_K_M` | czat, tłumaczenie, agenci, nazwy tematów | `BIELIK_MODEL` w `src/adapters.py` |
 | bge-m3 (Ollama, 1,2 GB) | `bge-m3` | embeddingi: wyszukiwanie w czacie, tematy, kontrola przekładów i odpowiedzi | `EMBED_MODEL` w `src/gui/embeddings.py` |
-| Whisper small (faster-whisper) | `small` → repozytorium Hugging Face `Systran/faster-whisper-small` | transkrypcja nagrań | `WHISPER_MODEL` w `src/adapters.py` |
+| Whisper small (faster-whisper) | `small` repozytorium Hugging Face `Systran/faster-whisper-small` | transkrypcja nagrań | `WHISPER_MODEL` w `src/adapters.py` |
 | BLIP base | `Salesforce/blip-image-captioning-base` (Hugging Face) | opis sceny zdjęcia | `CAPTION_MODEL` w `src/adapters.py` |
 | YOLO26 nano (Ultralytics) | plik wag `yolo26n.pt` | wykrywanie obiektów na zdjęciach | `YOLO_WAGI` w `src/adapters.py` |
 
@@ -168,12 +162,12 @@ uruchamiaj z katalogu głównego repozytorium. Pliki `*.pt` są w `.gitignore`.
 | ALEAPP | – | Repozytorium https://github.com/abrignoni/ALEAPP, commit `43818524e23137810a98966963ceac816aa2a993`. Pipeline wywołuje polecenie `aleapp` z `PATH`. Bez niego etap ALEAPP jest pomijany z komunikatem. |
 | exiftool (opcjonalnie) | `libimage-exiftool-perl` | Odczyt GPS i daty z EXIF zdjęć z aparatu; bez niego kod używa biblioteki Pillow. |
 
-## 5. Instalacja od zera (Ubuntu / WSL2)
+## 4. Instalacja od zera (Ubuntu / WSL2)
 
 Polecenia zakładają czystą instalację Ubuntu 24.04 (także w WSL2). W WSL2 sterownik NVIDIA
 instaluje się w Windows, nie w Ubuntu.
 
-### 5.1. Pakiety systemowe i Ollama
+### 4.1. Pakiety systemowe i Ollama
 
 ```bash
 sudo apt update
@@ -182,9 +176,9 @@ sudo apt install -y git python3 python3-venv python3-pip \
 curl -fsSL https://ollama.com/install.sh | sh
 ```
 
-### 5.2. Repozytorium i środowisko Pythona
+### 4.2. Repozytorium i środowisko Pythona
 
-Projekt używa `requirements.txt` (nie ma `pyproject.toml` ani `uv.lock`).
+Projekt używa `requirements.txt`.
 
 ```bash
 git clone git@github.com:hcketjow/phone-forensics-llm.git
@@ -198,7 +192,7 @@ pip install scikit-learn
 `scikit-learn` (KMeans, DBSCAN) jest importowany przez kod, ale nie ma go w `requirements.txt`,
 dlatego jest instalowany osobno.
 
-### 5.3. Modele (jednorazowo, z dostępem do internetu)
+### 4.3. Modele (jednorazowo, z dostępem do internetu)
 
 Kod przetwarzający dane ustawia tryb offline (`src/offline_mode.py`), więc modele trzeba
 pobrać wcześniej. Poniższe polecenia jawnie włączają sieć tylko na czas pobrania. Uruchom je
@@ -217,7 +211,7 @@ Zamiast tego można raz uruchomić pipeline z siecią:
 pobrane przy pierwszym użyciu. Modele Hugging Face trafiają do `~/.cache/huggingface/hub`,
 modele Ollamy do katalogu Ollamy.
 
-### 5.4. ALEAPP
+### 4.4. ALEAPP
 
 Pipeline wywołuje polecenie `aleapp` (`src/aleapp.py`), więc po instalacji musi ono być
 w `PATH`. Wersja wskazana dla pracy (commit `43818524e23137810a98966963ceac816aa2a993`), ze źródeł,
@@ -244,7 +238,7 @@ https://github.com/abrignoni/ALEAPP/releases (plik `ALEAPP-2026.5.0-linux-x64.de
 instalacja: `sudo apt install ./ALEAPP-2026.5.0-linux-x64.deb`), który również udostępnia
 polecenie `aleapp`.
 
-### 5.5. Ustawienia Ollamy
+### 4.5. Ustawienia Ollamy
 
 Zostaw `OLLAMA_NUM_PARALLEL` nieustawione albo równe 1 (uzasadnienie: rozdział 10).
 Sprawdzenie, czy modele są dostępne:
@@ -253,7 +247,7 @@ Sprawdzenie, czy modele są dostępne:
 ollama list
 ```
 
-## 6. Układ katalogów i konfiguracja
+## 5. Układ katalogów i konfiguracja
 
 System nie ma pliku konfiguracyjnego. Ścieżki podaje się w argumentach poleceń
 (`python src/pipeline.py --help`), a stałe (nazwy modeli, katalog wyników, próg YOLO, okno
@@ -282,7 +276,7 @@ phone-forensics-llm/
   z `http://127.0.0.1:11434` (`OLLAMA` w `src/gui/server.py`).
 - **Port GUI:** `python src/gui_app.py --port <numer>` (domyślnie 8765).
 
-## 7. Szybki start
+## 6. Szybki start
 
 Z katalogu głównego repozytorium, z aktywnym środowiskiem (`source .venv/bin/activate`)
 i działającą Ollamą:
@@ -320,36 +314,16 @@ Polecenia z opcjonalnym `[data.db]` bez argumentu biorą najnowszą bazę z `dat
 Pełne listy flag: `--help` przy każdym skrypcie. Po zmianie danych źródłowych (np. imporcie
 ALEAPP albo ponownym tłumaczeniu) przebuduj tabele `dane_*` poleceniem `src/unified.py`.
 
-## 8. GUI
+## 7. GUI
 
-GUI działa w przeglądarce, ale tylko lokalnie: serwer słucha na `127.0.0.1` i korzysta
-z biblioteki standardowej Pythona oraz lokalnej Ollamy.
-
-- **Sprawy** – lista po lewej; opis sprawy Bielik dostaje jako kontekst.
-- **Telefony** – dodawanie ekstrakcji (przeciągnięcie folderu lub archiwum, ścieżka na dysku,
-  także `C:\…` z Windows, gotowa baza `data.db`), przetwarzanie w tle po jednym telefonie
-  naraz z paskiem postępu i logiem, związek ze sprawą („powiązany ze sprawą”, „możliwe
-  podejrzenie”, „niezweryfikowany”) i notatka śledczego.
-- **Zakładka telefonu** – Konwersacje (z tłumaczeniem, załącznikami i transkrypcją nagrań),
-  Tematy rozmów (KMeans na embeddingach, nazwy od Bielika), Połączenia, Osoby, Lokalizacje
-  (z rodzajem i wiarygodnością pozycji), Skupiska miejsc (DBSCAN, promień 150 m, pora dnia
-  w czasie lokalnym telefonu), Nagrania, Zdjęcia (opis, obiekty, tekst OCR), Inne ślady
-  (schowek, reakcje, usunięte i edytowane wiadomości, poczta, wyszukiwania), Log przetwarzania.
-- **Powiązania** – wspólne numery telefonów, wspólne miejsca (ta sama nazwa albo do 1 km),
-  wspólne skupiska (do 300 m) i sieć kontaktów z bezpośrednią komunikacją między telefonami.
-- **Rozmowa z Bielikiem** – czat opisany w rozdziale 3, z okresem analizy (zakres dat albo data
-  rozpoznana z pytania) i źródłami pod każdą odpowiedzią.
-
-Usunięcie sprawy lub telefonu w GUI nie usuwa danych z dysku.
-
-<!-- Zrzuty ekranu: pliki do dodania w docs/img/ -->
 ![Lista spraw i telefony w sprawie](docs/img/telefony.png)
 ![Zakładka telefonu – konwersacje](docs/img/konwersacje.png)
 ![Lokalizacje i skupiska miejsc](docs/img/lokalizacje.png)
-![Powiązania między telefonami](docs/img/powiazania.png)
 ![Rozmowa z Bielikiem ze źródłami odpowiedzi](docs/img/czat.png)
 
-## 9. Dane
+Usunięcie sprawy lub telefonu w GUI nie usuwa danych z dysku.
+
+## 8. Dane
 
 Repozytorium **nie zawiera danych z telefonów** – cały katalog `data/` jest wyłączony
 w `.gitignore`. Ekstrakcje użyte w testach to materiał dowodowy lub testowy z danymi
@@ -362,7 +336,7 @@ rozpakowanego katalogu z drzewem systemu plików, w którym są m.in. `data/data
 takie drzewo zwykle w podkatalogu `Dump`. GUI rozpoznaje go automatycznie
 (`find_extraction_root` w `src/gui/jobs.py`) i rozpakowuje archiwa `.zip` i `.tar`.
 
-Bazy wynikowe to pliki SQLite; najważniejsze tabele:
+Bazy wynikowe to pliki SQLite. Najważniejsze tabele:
 
 | Tabele | Zawartość |
 |---|---|
@@ -374,10 +348,10 @@ Bazy wynikowe to pliki SQLite; najważniejsze tabele:
 | `dane_pochodzenie`, `dane_kontrola`, `dane_zgodnosc_aleapp` | z którego wiersza źródła powstał rekord, kontrola kompletności, zgodność adapterów z ALEAPP |
 | `agent_*` | wyniki i dziennik agentów (tylko po `--with-agents`) |
 
-## 10. Ograniczenia i znane problemy
+## 9. Ograniczenia i znane problemy
 
 - **8 GB VRAM:** Bielik Q4_K_M zajmuje prawie całą pamięć karty, dlatego modele są ładowane
-  kolejno (BLIP/YOLO → Whisper → Bielik) i zwalniane między etapami. Na czas przetwarzania
+  kolejno (BLIP/YOLO -> Whisper -> Bielik) i zwalniane między etapami. Na czas przetwarzania
   telefonu czat w GUI odpowiada wolniej, bo korzysta z tej samej karty. Telefony są
   przetwarzane po jednym.
 - **`OLLAMA_NUM_PARALLEL` musi wynosić 1:** przy większej wartości Ollama dzieli okno kontekstu
@@ -402,9 +376,9 @@ Bazy wynikowe to pliki SQLite; najważniejsze tabele:
 - **OCR** rozpoznaje tylko tekst polski i angielski.
 - **Agenci LLM** są wolni (dlatego domyślnie wyłączeni) i dają szum w osobach i kontach.
 - **Domyślna ścieżka ekstrakcji** w `src/adapters.py` (`EXTRACTION_DIR`) wskazuje na katalog
-  testowy; ekstrakcję należy zawsze podawać w argumencie.
+  testowy. Ekstrakcję należy zawsze podawać w argumencie.
 
-## 11. Struktura repozytorium
+## 10. Struktura repozytorium
 
 ```
 phone-forensics-llm/
