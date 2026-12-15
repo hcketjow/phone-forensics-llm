@@ -89,3 +89,4 @@ ultralytics-platform==0.1.84
 ultralytics-thop==2.2.2
 ultralytics==8.4.177
 urllib3==2.8.0
+scikit-learn==1.9.1
