@@ -387,7 +387,7 @@ phone-forensics-llm/
 ├── docs/
 │   ├── agenci.md                # agenci LLM, pamięć decyzji, praca offline
 │   ├── phone_forensics.html     # wizualny opis przepływu danych
-│   └── img/                     # zrzuty ekranu GUI (do dodania)
+│   └── img/                     # zrzuty ekranu GUI
 ├── prompts/
 │   ├── case_chat.md             # reguły odpowiedzi czatu dla Bielika
 │   └── agent_rules.md           # reguły odrzucania szumu dla agentów
