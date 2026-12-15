@@ -2,7 +2,7 @@ import hashlib
 import os
 import re
 
-from adapters import PROJECT_DIR
+from config import PROJECT_DIR
 from gui import analysis, people, records, talks, threats
 
 WORD = re.compile(r"\bzdjec|fotograf|\bfotk")

@@ -8,7 +8,7 @@ import threading
 import time
 import zipfile
 
-from adapters import PROJECT_DIR
+from config import PROJECT_DIR
 from gui.store import APP_DIR, case_store, now
 from offline_mode import OFFLINE_ENVIRONMENT
 

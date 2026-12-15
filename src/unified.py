@@ -6,7 +6,7 @@ from collections import Counter
 from datetime import datetime
 from xml.etree import ElementTree
 
-from adapters import PROJECT_DIR
+from config import PROJECT_DIR
 from agent_clusters import plain, seconds
 from contact_names import lid_numbers, number_key
 from databases import table_columns, table_exists

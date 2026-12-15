@@ -8,7 +8,7 @@ from collections import Counter
 import requests
 
 from databases import ensure_column, newest_db, table_columns
-from adapters import BIELIK_MODEL, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU
+from config import BIELIK_MODEL, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU
 from ollama_env import request_ctx
 
 POLISH = set("""i w z na do nie to jest się sie że ze jak co o po za od dla ale czy już juz tak mnie mi ci cię cie tu tam też tez być byc mam masz

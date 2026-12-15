@@ -542,7 +542,8 @@ python src/agents.py "/ścieżka/do/data.db" --agents lokalizacje,osoby</code></
         <thead><tr><th>Plik lub katalog</th><th>Rola</th></tr></thead>
         <tbody>
           <tr><td><code>src/pipeline.py</code></td><td>Kolejność etapów, parametry i katalog wynikowy.</td></tr>
-          <tr><td><code>src/adapters.py</code></td><td>Adaptery znanych baz, ustawienia modeli, definicje tabel i widoków SQLite.</td></tr>
+          <tr><td><code>src/config.py</code></td><td>Wspólne ustawienia: ścieżki, model Bielik, parametry Ollamy.</td></tr>
+          <tr><td><code>src/adapters.py</code></td><td>Adaptery znanych baz, definicje wspólnych tabel i widoków SQLite.</td></tr>
           <tr><td><code>src/collect_extracted_data.py</code></td><td>Ekstrakcja danych i przygotowanie kopii tabel.</td></tr>
           <tr><td><code>src/aleapp.py</code></td><td>Uruchomienie ALEAPP w odizolowanym środowisku i import jego wyników do tabel <code>aleapp_*</code>.</td></tr>
           <tr><td><code>src/images.py</code>, <code>src/ocr.py</code></td><td>Klasy <code>ImageAnalyzer</code> (BLIP, YOLO) i <code>TextRecognizer</code> (Tesseract).</td></tr>

@@ -5,7 +5,7 @@ import sqlite3
 from datetime import datetime
 
 from aleapp import extract_and_import
-from adapters import OLLAMA_NUM_GPU, OLLAMA_WORKERS, RESULTS_DIR
+from config import OLLAMA_NUM_GPU, OLLAMA_WORKERS, RESULTS_DIR
 from agent_domains import DOMAINS
 from agents import run_agents
 from ocr import TextRecognizer

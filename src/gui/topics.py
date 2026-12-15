@@ -8,7 +8,7 @@ from collections import Counter
 
 from sklearn.cluster import KMeans
 
-from adapters import BIELIK_MODEL
+from config import BIELIK_MODEL
 from agents import OllamaJSON
 from gui import analysis, embeddings, tabs
 from gui.store import APP_DIR, now

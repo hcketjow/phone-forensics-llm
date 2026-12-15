@@ -11,7 +11,7 @@ from functools import lru_cache
 
 import cv2
 
-from adapters import PROJECT_DIR
+from config import PROJECT_DIR
 from databases import ensure_column, newest_db, table_exists
 
 OCR_LANGUAGES = "pol+eng"

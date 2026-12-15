@@ -11,7 +11,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from adapters import BIELIK_MODEL, OLLAMA_NUM_GPU, PROJECT_DIR
+from config import BIELIK_MODEL, OLLAMA_NUM_GPU, PROJECT_DIR
 from gui import clusters, embeddings, jobs, owners, records, tabs, tools, topics
 from gui.store import case_store, now
 from ollama_env import estimate_tokens, request_ctx

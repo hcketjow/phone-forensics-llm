@@ -2,7 +2,7 @@ import re
 from dataclasses import dataclass
 from urllib.parse import unquote
 
-from adapters import TOKEN
+from file_artifacts import TOKEN
 from timeutil import to_utc, webkit_to_utc
 
 PLACEHOLDERS = {"", "null", "none", "unknown", "undefined", "nan", "n/a", "-", "0", "0.0", "default"}

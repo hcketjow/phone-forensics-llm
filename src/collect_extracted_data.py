@@ -19,14 +19,9 @@ try:
 except ImportError:
     reverse_geocoder = None
 
-from adapters import (
-    ADAPTERS, ANDROID_COLLATIONS, APP_DIRS, APP_NAMES, CATEGORIES, CONVERSATION_TABLES,
-    FINAL_ADAPTERS, FTS_SUFFIXES, LATITUDE, LOCATION_RELIABILITY, LONGITUDE,
-    MAPS_CACHE_MAX_BYTES, MAPS_PACKAGE, MEDIA_JUNK, MESSAGE_TABLES, MESSENGERS, NOT_USER,
-    RESULTS_DIR, SQLITE_SIDECARS, TABLES, TECHNICAL_FILES, TECHNICAL_TABLES,
-    TIME_WORDS, USER_STORAGE, VIEWS, VOICE_EXTENSIONS,
-    OptionalTable,
-)
+from adapters import ADAPTERS, APP_NAMES, FINAL_ADAPTERS, MESSENGERS, OptionalTable, TABLES, VIEWS
+from config import RESULTS_DIR
+from databases import FTS_SUFFIXES
 from file_artifacts import (
     TOKEN, cluster_times, image_gps, ims_log_events, maps_cache_points, maps_route_points,
     maps_storage_points, mtk_last_fix, service_start_times, video_gps,
@@ -37,6 +32,40 @@ from geo import plausible_point, zone_reference
 from timeutil import to_utc, webkit_to_utc
 from transcription import Transcriber
 from translation import TRANSLATED_COLUMNS, Translator
+
+APP_DIRS = ["data/data/", "data/user/0/", "data/user_de/0/", "Android/data/", "Android/media/"]
+CATEGORIES = {
+    "databases": ["application/vnd.sqlite3"],
+    "images": ["image/"],
+    "audio": ["audio/"],
+    "videos": ["video/"],
+    "documents": ["application/pdf", "application/msword", "application/vnd.openxmlformats-officedocument",
+                  "application/vnd.oasis.opendocument"],
+    "text": ["text/", "application/json", "application/xml"],
+}
+TECHNICAL_TABLES = {"android_metadata", "room_master_table"}
+TECHNICAL_FILES = {"androidx.work.workdb"}
+SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
+ANDROID_COLLATIONS = ("LOCALIZED", "UNICODE", "PHONEBOOK")
+TIME_WORDS = ("time", "date", "timestamp", "created", "modified", "updated", "_at", "expir", "last_")
+LATITUDE = ("latitude", "lat", "latitude_e6", "lat_e6", "latitude_e7", "lat_e7")
+LONGITUDE = ("longitude", "lon", "lng", "longitude_e6", "lng_e6", "lon_e6", "longitude_e7", "lng_e7", "lon_e7")
+MESSAGE_TABLES = {"message", "messages", "msg", "chat_messages", "message_table", "sms"}
+CONVERSATION_TABLES = {"chat", "chats", "conversation", "conversations", "threads", "thread", "dialogs", "participants"}
+MEDIA_JUNK = ("/faceeff/", "/thumbnails/", "/.thumbnails/", "/downloadable/", "/wallpaper",
+              "/cache/", "/code_cache/", "/stickers", "/emoji", "/app_webview/",
+              "/splashscreen", "/avatar")
+VOICE_EXTENSIONS = (".opus", ".m4a", ".aac", ".amr", ".ogg", ".mp3", ".wav", ".3gp")
+USER_STORAGE = ("/media/0/", "/emulated/0/", "/sdcard/")
+NOT_USER = ("/Android/data/", "/Android/obb/", "/Music/Samsung/", "/hidden/")
+LOCATION_RELIABILITY = (
+    ("szum dekodera", ("fałszywe trafienie dekodera",)),
+    ("fizyczna", ("Photo EXIF", "Video GPS", "media GPS", "GPS HAL", "device position")),
+    ("aktywność użytkownika", ("search history",)),
+    ("cache / sugestia", ("passive assist", "place cache", "route", "Maps – cache", "cache ")),
+)
+MAPS_PACKAGE = "com.google.android.apps.maps"
+MAPS_CACHE_MAX_BYTES = 64 * 1024 * 1024
 
 
 def text_or_bytes(raw):

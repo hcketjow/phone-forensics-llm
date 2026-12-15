@@ -99,7 +99,8 @@ całą rozmowę partiami. Reguły odpowiedzi dla modelu są w `prompts/case_chat
 |---|---|
 | `pipeline.py` | Uruchamia wszystkie etapy przetwarzania jednego telefonu. |
 | `collect_extracted_data.py` | Ekstrakcja: kopiuje bazy SQLite i katalog plików do `data.db`, uruchamia adaptery i dekodery, eksportuje zdjęcia i nagrania do `Photos/` i `Voices/`. |
-| `adapters.py` | Stałe konfiguracyjne (modele, ścieżki, progi) i definicje adapterów SQL dla aplikacji. |
+| `config.py` | Ustawienia wspólne dla kilku modułów: ścieżki projektu i wyników, model Bielik i parametry Ollamy. |
+| `adapters.py` | Adaptery SQL: przepisanie baz konkretnych aplikacji do wspólnych tabel oraz schemat tych tabel. |
 | `file_artifacts.py` | Dekodery plików binarnych: bufory i trasy Google Maps (protobuf), EXIF, pozycja GPS MediaTek, logi IMS. |
 | `file_times.py` | Wykrywa i poprawia czasy plików przesunięte o godzinę letnią przy rozpakowaniu archiwum. |
 | `geo.py` | Odległości, strefa czasowa telefonu, ocena wiarygodności trafień dekodera GPS. |
@@ -143,11 +144,11 @@ RTX 4060 8 GB (sterownik 610.60), Python 3.12.9, Ollama 0.40.1, ALEAPP 2026.5.0.
 
 | Model | Nazwa / tag | Do czego | Gdzie w kodzie |
 |---|---|---|---|
-| Bielik 11B v3.0 Instruct, kwantyzacja Q4_K_M (Ollama, 6,7 GB) | `SpeakLeash/bielik-11b-v3.0-instruct:Q4_K_M` | czat, tłumaczenie, agenci, nazwy tematów | `BIELIK_MODEL` w `src/adapters.py` |
+| Bielik 11B v3.0 Instruct, kwantyzacja Q4_K_M (Ollama, 6,7 GB) | `SpeakLeash/bielik-11b-v3.0-instruct:Q4_K_M` | czat, tłumaczenie, agenci, nazwy tematów | `BIELIK_MODEL` w `src/config.py` |
 | bge-m3 (Ollama, 1,2 GB) | `bge-m3` | embeddingi: wyszukiwanie w czacie, tematy, kontrola przekładów i odpowiedzi | `EMBED_MODEL` w `src/gui/embeddings.py` |
-| Whisper small (faster-whisper) | `small` repozytorium Hugging Face `Systran/faster-whisper-small` | transkrypcja nagrań | `WHISPER_MODEL` w `src/adapters.py` |
-| BLIP base | `Salesforce/blip-image-captioning-base` (Hugging Face) | opis sceny zdjęcia | `CAPTION_MODEL` w `src/adapters.py` |
-| YOLO26 nano (Ultralytics) | plik wag `yolo26n.pt` | wykrywanie obiektów na zdjęciach | `YOLO_WAGI` w `src/adapters.py` |
+| Whisper small (faster-whisper) | `small` repozytorium Hugging Face `Systran/faster-whisper-small` | transkrypcja nagrań | `WHISPER_MODEL` w `src/transcription.py` |
+| BLIP base | `Salesforce/blip-image-captioning-base` (Hugging Face) | opis sceny zdjęcia | `CAPTION_MODEL` w `src/images.py` |
+| YOLO26 nano (Ultralytics) | plik wag `yolo26n.pt` | wykrywanie obiektów na zdjęciach | `YOLO_WAGI` w `src/images.py` |
 
 Plik `yolo26n.pt` jest wczytywany ze ścieżki względnej, czyli z bieżącego katalogu – skrypty
 uruchamiaj z katalogu głównego repozytorium. Pliki `*.pt` są w `.gitignore`.
@@ -250,8 +251,9 @@ ollama list
 ## 5. Układ katalogów i konfiguracja
 
 System nie ma pliku konfiguracyjnego. Ścieżki podaje się w argumentach poleceń
-(`python src/pipeline.py --help`), a stałe (nazwy modeli, katalog wyników, próg YOLO, okno
-kontekstu) są w `src/adapters.py`.
+(`python src/pipeline.py --help`). Stałe używane przez kilka modułów (katalog wyników, model
+Bielik, okno kontekstu Ollamy) są w `src/config.py`, a pozostałe na początku modułu, który ich
+używa, np. model i próg YOLO w `src/images.py`, model Whisper w `src/transcription.py`.
 
 ```
 phone-forensics-llm/
@@ -391,6 +393,7 @@ phone-forensics-llm/
 │   └── agent_rules.md           # reguły odrzucania szumu dla agentów
 └── src/
     ├── pipeline.py              # całe przetwarzanie telefonu
+    ├── config.py                # wspólne ustawienia: ścieżki, Bielik, Ollama
     ├── collect_extracted_data.py, adapters.py, file_artifacts.py, file_times.py,
     │   geo.py, timeutil.py, contact_names.py, databases.py      # ekstrakcja
     ├── aleapp.py                # ALEAPP: uruchomienie i import

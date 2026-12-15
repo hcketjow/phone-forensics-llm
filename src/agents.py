@@ -13,7 +13,7 @@ try:
 except ImportError:
     reverse_geocoder = None
 
-from adapters import BIELIK_MODEL, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, OLLAMA_WORKERS, PROJECT_DIR
+from config import BIELIK_MODEL, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, OLLAMA_WORKERS, PROJECT_DIR
 import agent_clusters
 from agent_coverage import coverage, print_report
 from agent_domains import DOMAINS
@@ -21,7 +21,7 @@ from agent_memory import AgentMemory
 from agent_fields import (CLEANERS, fallback_time, COLUMN_MIN_VALID, COORDS, EMBEDDED_COORDS, clean_coordinates, clean_email,
                           clean_label, clean_phone, clean_text, decoded, embedded_coordinates, meaningful,
                           normalized)
-from databases import newest_db, table_columns, table_exists
+from databases import FTS_SUFFIXES, newest_db, table_columns, table_exists
 from content_profile import describe, forced_domains, profile_catalog
 from geo import device_zone, plausible_point
 from ollama_env import as_messages, estimate_tokens, request_ctx, was_truncated
@@ -664,7 +664,6 @@ def token_batches(items, render, max_items, max_tokens):
 DECISION_COLUMNS = ("run_at", "domain", "stage", "copied_table", "db_file", "original_table", "text_batch", "app",
                     "decision", "reason", "details", "rows_saved", "rows_rejected", "model")
 TABLE_STAGES = ("selekcja", "tabela", "weryfikacja")
-FTS_SUFFIXES = ("_content", "_segments", "_segdir", "_docsize", "_stat", "_config", "_data", "_idx")
 VERIFY_SAMPLE = 5
 DICTIONARY_MIN_ROWS = 500
 NOISE_KINDS = {

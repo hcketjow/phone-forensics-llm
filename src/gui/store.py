@@ -2,7 +2,7 @@ import os
 import sqlite3
 from datetime import datetime
 
-from adapters import PROJECT_DIR
+from config import PROJECT_DIR
 
 APP_DIR = os.path.join(PROJECT_DIR, "data", "app")
 STORE_PATH = os.path.join(APP_DIR, "cases.db")

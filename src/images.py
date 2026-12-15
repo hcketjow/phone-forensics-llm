@@ -11,8 +11,48 @@ from transformers import BlipForConditionalGeneration, BlipProcessor
 from ultralytics import YOLO
 
 from databases import ensure_column, newest_db
-from adapters import (CAPTION_MAX_TOKENS, CAPTION_MODEL, DETECTIONS, IMAGE_ANALYSIS,
-                      LABELS_PL, OBRAZY_OPIS, YOLO_PROG, YOLO_WAGI)
+
+YOLO_WAGI = "yolo26n.pt"
+YOLO_PROG = 0.4
+CAPTION_MODEL = "Salesforce/blip-image-captioning-base"
+CAPTION_MAX_TOKENS = 40
+IMAGE_ANALYSIS = """CREATE TABLE IF NOT EXISTS image_analysis (artifact, path, app, name, taken_utc, file_time_utc,
+    img_w INTEGER, img_h INTEGER, description, description_lang, objects INTEGER, labels, model, error,
+    translated_text, translation_model)"""
+DETECTIONS = """CREATE TABLE IF NOT EXISTS detections (
+    artifact, path, app, name, taken_utc,
+    label, label_pl, confidence REAL,
+    bx REAL, by REAL, bw REAL, bh REAL, model)"""
+OBRAZY_OPIS = """CREATE VIEW obrazy_opis AS
+    SELECT artifact, COALESCE(taken_utc, file_time_utc) AS czas, app, name,
+           COALESCE(translated_text, description) AS description,
+           description_lang, objects, labels
+    FROM image_analysis
+    WHERE error IS NULL
+    ORDER BY czas"""
+LABELS_PL = {
+    "person": "osoba", "bicycle": "rower", "car": "samochod", "motorcycle": "motocykl",
+    "airplane": "samolot", "bus": "autobus", "train": "pociag", "truck": "ciezarowka",
+    "boat": "lodz", "traffic light": "sygnalizacja swietlna", "fire hydrant": "hydrant",
+    "stop sign": "znak stop", "parking meter": "parkometr", "bench": "lawka", "bird": "ptak",
+    "cat": "kot", "dog": "pies", "horse": "kon", "sheep": "owca", "cow": "krowa",
+    "elephant": "slon", "bear": "niedzwiedz", "zebra": "zebra", "giraffe": "zyrafa",
+    "backpack": "plecak", "umbrella": "parasol", "handbag": "torebka", "tie": "krawat",
+    "suitcase": "walizka", "frisbee": "frisbee", "skis": "narty", "snowboard": "snowboard",
+    "sports ball": "pilka", "kite": "latawiec", "baseball bat": "kij baseballowy",
+    "baseball glove": "rekawica baseballowa", "skateboard": "deskorolka", "surfboard": "deska surfingowa",
+    "tennis racket": "rakieta tenisowa", "bottle": "butelka", "wine glass": "kieliszek",
+    "cup": "kubek", "fork": "widelec", "knife": "noz", "spoon": "lyzka", "bowl": "miska",
+    "banana": "banan", "apple": "jablko", "sandwich": "kanapka", "orange": "pomarancza",
+    "broccoli": "brokul", "carrot": "marchewka", "hot dog": "hot dog", "pizza": "pizza",
+    "donut": "paczek", "cake": "ciasto", "chair": "krzeslo", "couch": "kanapa",
+    "potted plant": "roslina doniczkowa", "bed": "lozko", "dining table": "stol", "toilet": "toaleta",
+    "tv": "telewizor", "laptop": "laptop", "mouse": "myszka", "remote": "pilot",
+    "keyboard": "klawiatura", "cell phone": "telefon komorkowy", "microwave": "mikrofalowka",
+    "oven": "piekarnik", "toaster": "toster", "sink": "zlew", "refrigerator": "lodowka",
+    "book": "ksiazka", "clock": "zegar", "vase": "wazon", "scissors": "nozyczki",
+    "teddy bear": "mis pluszowy", "hair drier": "suszarka", "toothbrush": "szczoteczka do zebow",
+}
 
 
 def resolve_image(database_path, exported_path, original_path, application, file_name):

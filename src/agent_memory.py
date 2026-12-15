@@ -5,7 +5,7 @@ import os
 import sqlite3
 from datetime import datetime
 
-from adapters import PROJECT_DIR
+from config import PROJECT_DIR
 from agent_domains import DOMAINS
 
 MEMORY_PATH = os.path.join(PROJECT_DIR, "data", "agent_memory.db")

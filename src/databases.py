@@ -1,7 +1,9 @@
 import glob
 import os
 
-from adapters import RESULTS_DIR
+from config import RESULTS_DIR
+
+FTS_SUFFIXES = ("_content", "_segments", "_segdir", "_docsize", "_stat", "_data", "_idx", "_config")
 
 
 def newest_db(results_dir=RESULTS_DIR):

@@ -10,7 +10,14 @@ import torch
 from faster_whisper import WhisperModel
 
 from databases import ensure_column, newest_db
-from adapters import CONFIDENCE_MIN, NO_SPEECH_MAX, TRANSCRIPTIONS, WHISPER_MODEL
+
+WHISPER_MODEL = "small"
+CONFIDENCE_MIN = 0.60
+NO_SPEECH_MAX = 0.60
+TRANSCRIPTIONS = """CREATE TABLE IF NOT EXISTS transcriptions (
+    artifact, path, app, name, language, language_prob REAL, text,
+    avg_confidence REAL, low_conf_segments INTEGER, segments INTEGER,
+    duration_s INTEGER, model, file_time_utc, error, translated_text, translation_model)"""
 
 
 def decode_audio_array(audio_path, sample_rate=16000):
