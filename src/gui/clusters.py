@@ -1,9 +1,7 @@
 import re
 from collections import Counter
-
 import numpy
 from sklearn.cluster import DBSCAN
-
 from geo import haversine_km
 from gui import analysis, owners, records, tabs
 from gui.timeframe import Timeframe, phone_zone
