@@ -327,9 +327,10 @@ Usunięcie sprawy lub telefonu w GUI nie usuwa danych z dysku.
 
 ## 8. Dane
 
-Repozytorium **nie zawiera danych z telefonów** – cały katalog `data/` jest wyłączony
-w `.gitignore`. Ekstrakcje użyte w testach to materiał dowodowy lub testowy z danymi
-osobowymi, a wyniki (`data.db`, zdjęcia, nagrania, raporty ALEAPP) zawierają ich kopie.
+Repozytorium **nie zawiera danych z telefonów** – cały katalog data/jest wyłączony
+w `.gitignore`. System testowano na ekstrakcjach dwóch prywatnych telefonów autora.
+Wyniki (data.db, zdjęcia, nagrania, raporty ALEAPP) zawierają dane osobowe,
+dlatego nie są publikowane.
 
 System oczekuje **ekstrakcji systemu plików (FFS) telefonu z Androidem** w postaci
 rozpakowanego katalogu z drzewem systemu plików, w którym są m.in. `data/data/<pakiet>/`
