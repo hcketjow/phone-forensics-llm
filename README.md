@@ -310,7 +310,6 @@ ok. 14 minut (jeden pomiar).
 | `python src/images.py [data.db]`, `python src/ocr.py [data.db] [--redo]`, `python src/transcription.py [data.db]`, `python src/translation.py [data.db]` | pojedynczy etap analizy mediów lub tłumaczenia |
 | `python src/aleapp.py <data.db> <_lava_artifacts.db>` | import gotowego raportu ALEAPP |
 | `python src/unified.py <data.db> [data.db ...]` | przebudowa tabel `dane_*` |
-| `python src/agents.py [data.db]` | agenci LLM ([docs/agenci.md](docs/agenci.md)) |
 
 Polecenia z opcjonalnym `[data.db]` bez argumentu biorą najnowszą bazę z `data/results`.
 Pełne listy flag: `--help` przy każdym skrypcie. Po zmianie danych źródłowych (np. imporcie
