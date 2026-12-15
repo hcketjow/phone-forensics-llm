@@ -1,6 +1,5 @@
 import re
 from collections import Counter
-from datetime import datetime
 
 import numpy
 from sklearn.cluster import DBSCAN
@@ -8,6 +7,7 @@ from sklearn.cluster import DBSCAN
 from geo import haversine_km
 from gui import analysis, owners, records, tabs
 from gui.timeframe import Timeframe, phone_zone
+from text_keys import seconds
 
 CLUSTER_RADIUS_KM = 0.15
 SHARED_RADIUS_KM = 0.3
@@ -91,13 +91,6 @@ def service_identifier(info):
 
 def message_rows(db_path):
     return [(row["time_utc"], row["direction"], row["contact"], row["body"]) for row in records.messages(db_path) if row["body"]]
-
-
-def seconds(time_utc):
-    try:
-        return datetime.strptime(str(time_utc)[:19], "%Y-%m-%d %H:%M:%S").timestamp()
-    except (TypeError, ValueError):
-        return None
 
 
 def direct_links(phones):
