@@ -14,16 +14,16 @@ Bielik odpowiada na pytania o sprawę na podstawie wpisów znalezionych w bazie 
 
 ## Spis treści
 
-1. [Najważniejsze funkcje](#2-najważniejsze-funkcje)
-2. [Architektura](#3-architektura)
-3. [Wymagania](#4-wymagania)
-4. [Instalacja od zera (Ubuntu / WSL2)](#5-instalacja-od-zera-ubuntu--wsl2)
-5. [Układ katalogów i konfiguracja](#6-układ-katalogów-i-konfiguracja)
-6. [Szybki start](#7-szybki-start)
-7. [GUI](#8-gui)
-8. [Dane](#9-dane)
-9. [Ograniczenia i znane problemy](#10-ograniczenia-i-znane-problemy)
-10. [Struktura repozytorium](#11-struktura-repozytorium)
+1. [Najważniejsze funkcje](#1-najważniejsze-funkcje)
+2. [Architektura](#2-architektura)
+3. [Wymagania](#3-wymagania)
+4. [Instalacja od zera (Ubuntu / WSL2)](#4-instalacja-od-zera-ubuntu--wsl2)
+5. [Układ katalogów i konfiguracja](#5-układ-katalogów-i-konfiguracja)
+6. [Szybki start](#6-szybki-start)
+7. [GUI](#7-gui)
+8. [Dane](#8-dane)
+9. [Ograniczenia i znane problemy](#9-ograniczenia-i-znane-problemy)
+10. [Struktura repozytorium](#10-struktura-repozytorium)
 
 ## 1. Najważniejsze funkcje
 
