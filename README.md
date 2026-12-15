@@ -187,11 +187,7 @@ cd phone-forensics-llm
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-pip install scikit-learn
 ```
-
-`scikit-learn` (KMeans, DBSCAN) jest importowany przez kod, ale nie ma go w `requirements.txt`,
-dlatego jest instalowany osobno.
 
 ### 4.3. Modele (jednorazowo, z dostępem do internetu)
 
