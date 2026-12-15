@@ -6,7 +6,6 @@ import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-
 import requests
 try:
     import reverse_geocoder
@@ -14,7 +13,6 @@ except ImportError:
     reverse_geocoder = None
 
 from config import BIELIK_MODEL, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, OLLAMA_WORKERS, PROJECT_DIR
-import agent_clusters
 from agent_coverage import coverage, print_report
 from agent_domains import DOMAINS
 from agent_memory import AgentMemory
@@ -1099,8 +1097,6 @@ def run_agents(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, endpoint
     finally:
         database.commit()
         database.close()
-    print("\nŁączenie znalezisk (miejsca, tożsamości, duplikaty) i indeks dla Bielika")
-    agent_clusters.run(database_path)
     print("\nPokrycie względem tabel z adapterów")
     print_report(coverage(database_path))
 
@@ -1178,8 +1174,6 @@ def run_verify_only(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, end
     finally:
         database.commit()
         database.close()
-    print("\nŁączenie znalezisk (miejsca, tożsamości, duplikaty) i indeks dla Bielika")
-    agent_clusters.run(database_path)
     print("\nPokrycie względem tabel z adapterów")
     print_report(coverage(database_path))
 

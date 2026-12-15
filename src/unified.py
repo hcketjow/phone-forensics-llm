@@ -5,11 +5,11 @@ import sqlite3
 from collections import Counter
 from datetime import datetime
 from xml.etree import ElementTree
-
 from config import PROJECT_DIR
-from agent_clusters import plain, seconds
+from agent_domains import DOMAINS as AGENT_DOMAINS
 from contact_names import lid_numbers, number_key
 from databases import table_columns, table_exists
+from text_keys import plain, seconds
 
 RAW = {"events", "app_data", "settings", "files", "sources", "table_catalog", "aleapp_kontrola"}
 DERIVED = {"agent_decisions", "agent_pokrycie", "agent_miejsca", "agent_tozsamosci", "agent_indeks"}
@@ -20,11 +20,11 @@ COMMON = ("metoda", "rodzaj", "wiarygodnosc", "aplikacja", "zrodlo", "artifact",
 AGENT = {"time_utc": "time_utc", "reliability": "wiarygodnosc", "app": "aplikacja", "source": "zrodlo", "artifact": "artifact"}
 PREFERENCES = {"registration_jid": "numer rejestracji WhatsApp", "ph": "numer w ustawieniach WhatsApp", "push_name": "nazwa własnego profilu WhatsApp"}
 DOMAINS = {
-    "wiadomosci": ("time_utc", "kierunek", "kontakt", "nazwa_kontaktu", "tresc", "tlumaczenie", "zalacznik", "osoba_id"),
-    "polaczenia": ("time_utc", "kierunek", "numer", "nazwa_kontaktu", "czas_s", "osoba_id"),
-    "osoby": ("time_utc", "nazwa", "telefon", "email", "login", "osoba_id"),
-    "konta": ("time_utc", "login", "usluga", "nazwa", "osoba_id"),
-    "miejsca": ("time_utc", "latitude", "longitude", "dokladnosc_m", "nazwa", "adres", "miejscowosc", "siec", "miejsce_id"),
+    "wiadomosci": ("time_utc", "kierunek", "kontakt", "nazwa_kontaktu", "tresc", "tlumaczenie", "zalacznik"),
+    "polaczenia": ("time_utc", "kierunek", "numer", "nazwa_kontaktu", "czas_s"),
+    "osoby": ("time_utc", "nazwa", "telefon", "email", "login"),
+    "konta": ("time_utc", "login", "usluga", "nazwa"),
+    "miejsca": ("time_utc", "latitude", "longitude", "dokladnosc_m", "nazwa", "adres", "miejscowosc", "siec"),
     "przegladanie": ("time_utc", "url", "tytul", "fraza"),
     "aktywnosc": ("time_utc", "koniec_utc", "pakiet", "nazwa", "zdarzenie", "opis"),
     "urzadzenie": ("time_utc", "zdarzenie", "opis", "nazwa", "mac"),
@@ -60,29 +60,21 @@ def image_method(row):
     return "+".join((["blip"] if row.get("description") else []) + (["yolo"] if row.get("labels") else []) + (["ocr"] if row.get("ocr_text") else [])) or "analiza obrazu"
 
 
-SOURCES = (
+ADAPTER_SOURCES = (
     ("wiadomosci", "messages", "adapter", {"time_utc": "time_utc", "source": "aplikacja", "direction": "kierunek", "contact": "kontakt", "contact_name": "nazwa_kontaktu",
                                            "body": "tresc", "attachment": "zalacznik", "translated_text": "tlumaczenie", "artifact": "artifact", "type": "rodzaj"}),
     ("wiadomosci", "aleapp_messages", "aleapp", {"time_utc": "time_utc", "source": "aplikacja", "direction": "kierunek", "contact": "kontakt",
                                                  "contact_name": "nazwa_kontaktu", "body": "tresc", "attachment": "zalacznik", "type": "rodzaj", "artifact": "artifact"}),
-    ("wiadomosci", "agent_wiadomosci", found_by, {**AGENT, "direction": "kierunek", "contact": "kontakt", "contact_name": "nazwa_kontaktu", "body": "tresc",
-                                                  "attachment": "zalacznik", "identity_id": "osoba_id"}),
     ("polaczenia", "calls", "adapter", {"time_utc": "time_utc", "source": "aplikacja", "direction": "kierunek", "number": "numer", "contact_name": "nazwa_kontaktu",
                                         "duration_s": "czas_s", "artifact": "artifact"}),
     ("polaczenia", "aleapp_calls", "aleapp", {"time_utc": "time_utc", "direction": "kierunek", "number": "numer", "duration_s": "czas_s", "artifact": "artifact"}),
-    ("polaczenia", "agent_polaczenia", found_by, {**AGENT, "direction": "kierunek", "number": "numer", "contact_name": "nazwa_kontaktu", "duration_s": "czas_s",
-                                                  "identity_id": "osoba_id"}),
     ("osoby", "contacts", "adapter", contact),
     ("osoby", "aleapp_contacts", "aleapp", aleapp_contact),
-    ("osoby", "agent_osoby", found_by, {**AGENT, "name": "nazwa", "phone": "telefon", "email": "email", "handle": "login", "identity_id": "osoba_id"}),
     ("konta", "accounts", "adapter", {"name": "login", "type": "usluga", "source": "zrodlo", "artifact": "artifact"}),
     ("konta", "saved_logins", "adapter", {"created_utc": "time_utc", "browser": "aplikacja", "url": "usluga", "username": "login", "artifact": "artifact"}),
     ("konta", "aleapp_accounts", "aleapp", {"login": "login", "service": "usluga", "name": "nazwa", "artifact": "artifact"}),
-    ("konta", "agent_konta", found_by, {**AGENT, "login": "login", "service": "usluga", "name": "nazwa", "identity_id": "osoba_id"}),
     ("miejsca", "locations", location_method, {"time_utc": "time_utc", "latitude": "latitude", "longitude": "longitude", "app": "aplikacja", "artifact": "artifact",
                                                "place": "nazwa", "source": "zrodlo", "reliability": "wiarygodnosc", "locality": "miejscowosc"}),
-    ("miejsca", "agent_lokalizacje", found_by, {**AGENT, "latitude": "latitude", "longitude": "longitude", "accuracy_m": "dokladnosc_m", "place": "nazwa", "address": "adres",
-                                                "network": "siec", "cluster_id": "miejsce_id"}),
     ("przegladanie", "browser_history", "adapter", {"time_utc": "time_utc", "browser": "aplikacja", "url": "url", "title": "tytul", "artifact": "artifact"}),
     ("przegladanie", "searches", "adapter", {"time_utc": "time_utc", "browser": "aplikacja", "term": "fraza", "url": "url", "artifact": "artifact"}),
     ("przegladanie", "typed_urls", "adapter", {"browser": "aplikacja", "typed_text": "fraza", "url": "url", "artifact": "artifact"}),
@@ -91,7 +83,6 @@ SOURCES = (
     ("przegladanie", "autofill", "adapter", {"last_used_utc": "time_utc", "browser": "aplikacja", "field": "tytul", "value": "fraza", "artifact": "artifact"}),
     ("przegladanie", "aleapp_history", "aleapp", {"time_utc": "time_utc", "browser": "aplikacja", "url": "url", "title": "tytul", "artifact": "artifact"}),
     ("przegladanie", "aleapp_searches", "aleapp", {"time_utc": "time_utc", "source": "aplikacja", "term": "fraza", "url": "url", "artifact": "artifact"}),
-    ("przegladanie", "agent_przegladanie", found_by, {**AGENT, "url": "url", "title": "tytul", "search_term": "fraza"}),
     ("aktywnosc", "app_usage", "adapter", {"time_utc": "time_utc", "end_utc": "koniec_utc", "package": "pakiet", "app_name": "nazwa", "event": "zdarzenie",
                                            "details": "opis", "source": "zrodlo", "artifact": "artifact"}),
     ("aktywnosc", "permission_access", "adapter", {"time_utc": "time_utc", "package": "pakiet", "app_name": "nazwa", "permission": "zdarzenie",
@@ -99,14 +90,11 @@ SOURCES = (
     ("aktywnosc", "installed_apps", "adapter", {"package": "pakiet", "name": "nazwa", "source_file": "zrodlo"}),
     ("aktywnosc", "routines", "adapter", {"time_utc": "time_utc", "name": "nazwa", "state": "zdarzenie", "artifact": "artifact"}),
     ("aktywnosc", "messengers", "adapter", {"package": "pakiet", "name": "nazwa"}),
-    ("aktywnosc", "agent_aktywnosc", found_by, {**AGENT, "end_time": "koniec_utc", "package": "pakiet", "app_name": "nazwa", "event": "zdarzenie", "details": "opis"}),
     ("urzadzenie", "device_state", "adapter", {"time_utc": "time_utc", "event": "zdarzenie", "details": "opis", "source": "zrodlo", "artifact": "artifact"}),
     ("urzadzenie", "bluetooth_devices", "adapter", {"paired_utc": "time_utc", "name": "nazwa", "mac_address": "mac", "device_type": "opis", "source_file": "zrodlo"}),
     ("urzadzenie", "device_info", "adapter", {"key": "zdarzenie", "value": "opis", "source": "zrodlo"}),
-    ("urzadzenie", "agent_urzadzenie", found_by, {**AGENT, "event": "zdarzenie", "details": "opis", "device_name": "nazwa", "mac": "mac"}),
     ("kalendarz", "calendar_events", "adapter", {"start_utc": "time_utc", "end_utc": "koniec_utc", "title": "tytul", "location": "miejsce", "description": "opis",
                                                  "calendar": "zrodlo", "artifact": "artifact"}),
-    ("kalendarz", "agent_kalendarz", found_by, {**AGENT, "end_time": "koniec_utc", "title": "tytul", "location": "miejsce", "description": "opis"}),
     ("reakcje", "aleapp_reactions", "aleapp", {"time_utc": "time_utc", "direction": "kierunek", "contact": "kontakt", "contact_name": "nazwa_kontaktu", "reaction": "reakcja",
                                                "body": "tresc", "artifact": "artifact"}),
     ("zmiany", "aleapp_changes", "aleapp", {"time_utc": "time_utc", "event": "zdarzenie", "direction": "kierunek", "contact": "kontakt", "contact_name": "nazwa_kontaktu",
@@ -124,8 +112,13 @@ SOURCES = (
     ("media", "detections", "yolo", {"app": "aplikacja", "name": "nazwa", "path": "sciezka", "taken_utc": "time_utc", "artifact": "artifact"}),
     ("media", "transcriptions", "whisper", {"file_time_utc": "time_utc", "app": "aplikacja", "name": "nazwa", "path": "sciezka", "text": "tekst",
                                             "translated_text": "tlumaczenie", "artifact": "artifact"}),
-    ("media", "agent_media", found_by, {**AGENT, "name": "nazwa", "path": "sciezka", "mime_type": "typ", "size": "rozmiar", "latitude": "latitude", "longitude": "longitude"}),
 )
+# Tabele agentów LLM: mapowanie pól na kolumny dane_* wynika z Field.column w agent_domains.py.
+AGENT_SOURCES = tuple(
+    (domain.unified_domain or domain.name, domain.table, found_by,
+     {**AGENT, **{field.name: field.column for field in domain.output_fields if field.column}})
+    for domain in AGENT_DOMAINS.values())
+SOURCES = ADAPTER_SOURCES + AGENT_SOURCES
 KINDS = {"browser_history": "odwiedziny", "searches": "wyszukiwanie", "typed_urls": "wpisany adres", "cookies": "ciasteczko", "downloads": "pobranie", "autofill": "autouzupełnianie",
          "app_usage": "użycie aplikacji", "permission_access": "użycie uprawnienia", "installed_apps": "zainstalowana aplikacja", "routines": "rutyna", "messengers": "komunikator",
          "aleapp_history": "odwiedziny", "aleapp_searches": "wyszukiwanie", "photos": "zdjęcie", "voices": "nagranie", "media": "plik", "bluetooth_devices": "Bluetooth", "device_info": "informacja", "saved_logins": "zapisany login"}

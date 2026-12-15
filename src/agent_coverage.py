@@ -1,8 +1,7 @@
 import argparse
 import sqlite3
 from datetime import datetime
-
-from agent_clusters import phone_key, plain
+from text_keys import phone_key, plain
 
 COVERAGE_TABLE = "agent_pokrycie"
 

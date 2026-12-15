@@ -107,6 +107,7 @@ całą rozmowę partiami. Reguły odpowiedzi dla modelu są w `prompts/case_chat
 | `timeutil.py` | Zamiana znaczników czasu (Unix, WebKit) na UTC. |
 | `contact_names.py` | Normalizacja numerów, mapowanie identyfikatorów WhatsApp LID na numery, nazwy kontaktów. |
 | `databases.py` | Funkcje pomocnicze SQLite. |
+| `text_keys.py` | Klucze do porównywania rekordów: znormalizowany tekst, numer telefonu, czas w sekundach. |
 | `aleapp.py` | Uruchamia ALEAPP w izolacji (`unshare`) i importuje wybrane tabele raportu do `data.db`. |
 | `images.py` | Opis zdjęć (BLIP) i wykrywanie obiektów (YOLO). |
 | `ocr.py` | Tekst na obrazach (Tesseract, język polski i angielski). |
@@ -310,7 +311,7 @@ ok. 14 minut (jeden pomiar).
 | `python src/images.py [data.db]`, `python src/ocr.py [data.db] [--redo]`, `python src/transcription.py [data.db]`, `python src/translation.py [data.db]` | pojedynczy etap analizy mediów lub tłumaczenia |
 | `python src/aleapp.py <data.db> <_lava_artifacts.db>` | import gotowego raportu ALEAPP |
 | `python src/unified.py <data.db> [data.db ...]` | przebudowa tabel `dane_*` |
-| `python src/agents.py [data.db]` | agenci LLM ([docs/agenci.md](docs/agenci.md)) |
+| `python src/agents.py [data.db]` | agenci LLM |
 
 Polecenia z opcjonalnym `[data.db]` bez argumentu biorą najnowszą bazę z `data/results`.
 Pełne listy flag: `--help` przy każdym skrypcie. Po zmianie danych źródłowych (np. imporcie
@@ -385,7 +386,6 @@ phone-forensics-llm/
 ├── README.md
 ├── requirements.txt             # zależności Pythona (pip)
 ├── docs/
-│   ├── agenci.md                # agenci LLM, pamięć decyzji, praca offline
 │   ├── phone_forensics.html     # wizualny opis przepływu danych
 │   └── img/                     # zrzuty ekranu GUI (do dodania)
 ├── prompts/
@@ -395,7 +395,7 @@ phone-forensics-llm/
     ├── pipeline.py              # całe przetwarzanie telefonu
     ├── config.py                # wspólne ustawienia: ścieżki, Bielik, Ollama
     ├── collect_extracted_data.py, adapters.py, file_artifacts.py, file_times.py,
-    │   geo.py, timeutil.py, contact_names.py, databases.py      # ekstrakcja
+    │   geo.py, timeutil.py, contact_names.py, databases.py, text_keys.py   # ekstrakcja
     ├── aleapp.py                # ALEAPP: uruchomienie i import
     ├── images.py, ocr.py, transcription.py, translation.py    # analiza mediów, tłumaczenie
     ├── unified.py               # wspólne tabele dane_*

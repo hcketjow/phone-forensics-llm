@@ -505,7 +505,7 @@ python src/agents.py "/ścieżka/do/data.db" --agents lokalizacje,osoby</code></
             <td>Cytat może być prawdziwy, a wniosek wyciągnięty z niego — nietrafny.</td>
           </tr>
           <tr>
-            <td>Łączenie duplikatów i tożsamości</td>
+            <td>Łączenie duplikatów</td>
             <td>Reguły dopasowania numerów, treści i czasu.</td>
             <td>Dopasowanie automatyczne wymaga kontroli, zwłaszcza przy niepełnych danych.</td>
           </tr>
@@ -550,7 +550,7 @@ python src/agents.py "/ścieżka/do/data.db" --agents lokalizacje,osoby</code></
           <tr><td><code>src/transcription.py</code>, <code>src/translation.py</code></td><td>Klasy <code>Transcriber</code> (Whisper) i <code>Translator</code> (Bielik, z kontrolą jakości przekładu).</td></tr>
           <tr><td><code>src/agents.py</code>, <code>src/agent_domains.py</code></td><td>Wyszukiwanie dodatkowych danych i definicje dziedzin.</td></tr>
           <tr><td><code>src/content_profile.py</code>, <code>src/agent_fields.py</code></td><td>Profil treści i czyszczenie oraz walidacja wartości.</td></tr>
-          <tr><td><code>src/agent_clusters.py</code>, <code>src/agent_memory.py</code></td><td>Indeks, łączenie wyników i pamięć decyzji.</td></tr>
+          <tr><td><code>src/agent_memory.py</code></td><td>Pamięć decyzji agentów.</td></tr>
           <tr><td><code>src/unified.py</code></td><td>Budowa wspólnych tabel <code>dane_*</code>, kontrola kompletności i podsumowanie zgodności z ALEAPP.</td></tr>
           <tr><td><code>src/gui_app.py</code>, <code>src/gui/server.py</code></td><td>Start GUI i serwer HTTP z API.</td></tr>
           <tr><td><code>src/gui/store.py</code>, <code>src/gui/jobs.py</code></td><td>Klasa <code>CaseStore</code> (sprawy, telefony, historia czatu) i <code>PipelineQueue</code> (kolejka przetwarzania telefonów).</td></tr>
