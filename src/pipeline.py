@@ -5,7 +5,7 @@ import sqlite3
 from datetime import datetime
 
 from aleapp import extract_and_import
-from adapters import EXTRACTION_DIR, OLLAMA_NUM_GPU, OLLAMA_WORKERS, RESULTS_DIR
+from adapters import OLLAMA_NUM_GPU, OLLAMA_WORKERS, RESULTS_DIR
 from agent_domains import DOMAINS
 from agents import run_agents
 from ocr import TextRecognizer
@@ -84,7 +84,9 @@ def main():
         except FileNotFoundError as error:
             parser.error(str(error))
     else:
-        extraction = args.extraction or EXTRACTION_DIR
+        extraction = args.extraction
+        if not extraction:
+            parser.error("podaj folder ekstrakcji albo --database")
         if not os.path.isdir(extraction):
             parser.error(f"folder ekstrakcji nie istnieje: {extraction}")
         print("[1/4] Ekstrakcja danych")

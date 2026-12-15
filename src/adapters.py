@@ -11,7 +11,6 @@ OLLAMA_NUM_CTX = 4096
 OLLAMA_NUM_GPU = 99
 OLLAMA_WORKERS = 1
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXTRACTION_DIR = os.path.join(PROJECT_DIR, "data", "EXTRACTION_FFS(A22)", "Dump")
 RESULTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "results")
 APP_DIRS = ["data/data/", "data/user/0/", "data/user_de/0/", "Android/data/", "Android/media/"]
 CATEGORIES = {

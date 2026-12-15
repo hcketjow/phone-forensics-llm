@@ -21,7 +21,7 @@ except ImportError:
 
 from adapters import (
     ADAPTERS, ANDROID_COLLATIONS, APP_DIRS, APP_NAMES, CATEGORIES, CONVERSATION_TABLES,
-    EXTRACTION_DIR, FINAL_ADAPTERS, FTS_SUFFIXES, LATITUDE, LOCATION_RELIABILITY, LONGITUDE,
+    FINAL_ADAPTERS, FTS_SUFFIXES, LATITUDE, LOCATION_RELIABILITY, LONGITUDE,
     MAPS_CACHE_MAX_BYTES, MAPS_PACKAGE, MEDIA_JUNK, MESSAGE_TABLES, MESSENGERS, NOT_USER,
     RESULTS_DIR, SQLITE_SIDECARS, TABLES, TECHNICAL_FILES, TECHNICAL_TABLES,
     TIME_WORDS, USER_STORAGE, VIEWS, VOICE_EXTENSIONS,
@@ -914,8 +914,7 @@ def extract(extraction, results=RESULTS_DIR, no_media=False):
 
 def main():
     parser = argparse.ArgumentParser(description="Kopiuje dane z ekstrakcji telefonu do jednej bazy data.db")
-    parser.add_argument("extraction", nargs="?", default=EXTRACTION_DIR,
-                        help="folder with the unpacked file-system extraction (default: %(default)s)")
+    parser.add_argument("extraction", help="folder with the unpacked file-system extraction")
     parser.add_argument("--results", default=RESULTS_DIR, help="where the run folder is created (default: %(default)s)")
     parser.add_argument("--no-media", action="store_true", help="do not copy photos and voices to Photos/ and Voices/")
     parser.add_argument("--transcribe", action="store_true",

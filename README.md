@@ -375,8 +375,6 @@ Bazy wynikowe to pliki SQLite. Najważniejsze tabele:
   dla języka polskiego. Odpowiedź trwa zwykle od kilku do kilkudziesięciu sekund.
 - **OCR** rozpoznaje tylko tekst polski i angielski.
 - **Agenci LLM** są wolni (dlatego domyślnie wyłączeni) i dają szum w osobach i kontach.
-- **Domyślna ścieżka ekstrakcji** w `src/adapters.py` (`EXTRACTION_DIR`) wskazuje na katalog
-  testowy. Ekstrakcję należy zawsze podawać w argumencie.
 
 ## 10. Struktura repozytorium
 
