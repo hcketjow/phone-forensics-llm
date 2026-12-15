@@ -1,7 +1,6 @@
 import re
 from dataclasses import dataclass
 from urllib.parse import unquote
-
 from file_artifacts import TOKEN
 from timeutil import to_utc, webkit_to_utc
 
@@ -15,6 +14,7 @@ class Field:
     name: str
     kind: str
     description: str
+    column: str | None = None
 
 
 @dataclass(frozen=True)
@@ -37,6 +37,7 @@ class Domain:
     sender_fields: tuple = ()
     verify: str = ""
     verify_label: str = ""
+    unified_domain: str = ""
 
     @property
     def table(self):
