@@ -72,7 +72,7 @@ flowchart TD
 
 `src/pipeline.py` wykonuje te etapy po kolei (`[1/4]` ekstrakcja z ALEAPP, `[2/4]` analiza
 obrazów i OCR, `[3/4]` transkrypcja, `[4/4]` tłumaczenie, następnie agenci, jeśli włączeni,
-i budowa wspólnych tabel). Każdy etap można też uruchomić osobno (rozdział 7).
+i budowa wspólnych tabel). Każdy etap można też uruchomić osobno (rozdział 6).
 
 ### Jak powstaje odpowiedź w czacie
 
@@ -237,7 +237,7 @@ polecenie `aleapp`.
 
 ### 4.5. Ustawienia Ollamy
 
-Zostaw `OLLAMA_NUM_PARALLEL` nieustawione albo równe 1 (uzasadnienie: rozdział 10).
+Zostaw `OLLAMA_NUM_PARALLEL` nieustawione albo równe 1 (uzasadnienie: rozdział 9).
 Sprawdzenie, czy modele są dostępne:
 
 ```bash
@@ -322,7 +322,7 @@ Usunięcie sprawy lub telefonu w GUI nie usuwa danych z dysku.
 
 ## 8. Dane
 
-Repozytorium **nie zawiera danych z telefonów** – cały katalog data/jest wyłączony
+Repozytorium **nie zawiera danych z telefonów** – cały katalog `data/` jest wyłączony
 w `.gitignore`. System testowano na ekstrakcjach dwóch prywatnych telefonów autora.
 Wyniki (data.db, zdjęcia, nagrania, raporty ALEAPP) zawierają dane osobowe,
 dlatego nie są publikowane.
