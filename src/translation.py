@@ -1,13 +1,12 @@
 import argparse
 import math
-import os
 import re
 import sqlite3
 from collections import Counter
 
 import requests
 
-from databases import ensure_column, newest_db, table_columns
+from databases import ensure_column, find_database, table_columns
 from config import BIELIK_MODEL, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU
 from ollama_env import request_ctx
 
@@ -160,9 +159,7 @@ def main():
     parser.add_argument("--model", default=BIELIK_MODEL, help="nazwa modelu w Ollama")
     parser.add_argument("--endpoint", default="http://127.0.0.1:11434", help="adres API Ollama")
     args = parser.parse_args()
-    database_path = args.db or newest_db()
-    if not database_path or not os.path.exists(database_path):
-        parser.error("nie znaleziono data.db - uruchom najpierw collect_extracted_data.py")
+    database_path = find_database(parser, args.db)
 
     translator = Translator(args.model, args.endpoint)
     connection = sqlite3.connect(database_path)

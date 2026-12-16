@@ -19,7 +19,7 @@ from agent_memory import AgentMemory
 from agent_fields import (CLEANERS, fallback_time, COLUMN_MIN_VALID, COORDS, EMBEDDED_COORDS, clean_coordinates, clean_email,
                           clean_label, clean_phone, clean_text, decoded, embedded_coordinates, meaningful,
                           normalized)
-from databases import FTS_SUFFIXES, newest_db, table_columns, table_exists
+from databases import FTS_SUFFIXES, find_database, table_columns, table_exists
 from content_profile import describe, forced_domains, profile_catalog
 from geo import device_zone, plausible_point
 from ollama_env import as_messages, estimate_tokens, request_ctx, was_truncated
@@ -1203,9 +1203,7 @@ def main():
     parser.add_argument("--workers", type=int, default=OLLAMA_WORKERS,
                         help="równoległe zapytania do modelu; wymaga OLLAMA_NUM_PARALLEL >= workers")
     args = parser.parse_args()
-    database_path = args.db or newest_db()
-    if not database_path or not os.path.exists(database_path):
-        parser.error("nie znaleziono data.db - uruchom najpierw collect_extracted_data.py")
+    database_path = find_database(parser, args.db)
     names = [name.strip() for name in args.agents.split(",") if name.strip()]
     if args.verify_only:
         run_verify_only(database_path, names, args.model, args.ollama, args.num_gpu)

@@ -1,5 +1,6 @@
 import glob
 import os
+from datetime import datetime
 
 from config import RESULTS_DIR
 
@@ -9,6 +10,40 @@ FTS_SUFFIXES = ("_content", "_segments", "_segdir", "_docsize", "_stat", "_data"
 def newest_db(results_dir=RESULTS_DIR):
     paths = sorted(glob.glob(os.path.join(results_dir, "*", "data.db")), key=os.path.getmtime)
     return (paths or [None])[-1]
+
+
+
+def new_run_directory(results, name):
+    run_directory = os.path.join(results, f"{name}_{datetime.now():%Y-%m-%d_%H%M%S}")
+    os.makedirs(run_directory)
+    return run_directory, os.path.join(run_directory, "data.db")
+
+
+def find_database(parser, path):
+    database_path = path or newest_db()
+    if not database_path or not os.path.isfile(database_path):
+        parser.error(f"nie znaleziono bazy data.db: {database_path or 'brak wyników w data/results'} "
+                     "– podaj ścieżkę albo uruchom najpierw pipeline.py")
+    return database_path
+
+
+def resolve_media(database_path, folder, exported_path, original_path, application, file_name):
+    for candidate_path in (exported_path, original_path):
+        if candidate_path and os.path.exists(candidate_path):
+            return candidate_path
+    media_directory = os.path.join(os.path.dirname(os.path.abspath(database_path)), folder)
+    candidate_paths = (
+        os.path.join(media_directory, application or "", file_name or ""),
+        os.path.join(media_directory, file_name or ""),
+    )
+    for candidate_path in candidate_paths:
+        if file_name and os.path.exists(candidate_path):
+            return candidate_path
+    if file_name and os.path.isdir(media_directory):
+        for current_directory, _, file_names in os.walk(media_directory):
+            if file_name in file_names:
+                return os.path.join(current_directory, file_name)
+    return exported_path or original_path
 
 
 def table_exists(database, name):

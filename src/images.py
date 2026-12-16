@@ -10,7 +10,7 @@ from PIL import Image
 from transformers import BlipForConditionalGeneration, BlipProcessor
 from ultralytics import YOLO
 
-from databases import ensure_column, newest_db
+from databases import ensure_column, find_database, resolve_media
 
 YOLO_WAGI = "yolo26n.pt"
 YOLO_PROG = 0.4
@@ -53,25 +53,6 @@ LABELS_PL = {
     "book": "ksiazka", "clock": "zegar", "vase": "wazon", "scissors": "nozyczki",
     "teddy bear": "mis pluszowy", "hair drier": "suszarka", "toothbrush": "szczoteczka do zebow",
 }
-
-
-def resolve_image(database_path, exported_path, original_path, application, file_name):
-    for candidate_path in (exported_path, original_path):
-        if candidate_path and os.path.exists(candidate_path):
-            return candidate_path
-    photos_directory = os.path.join(os.path.dirname(os.path.abspath(database_path)), "Photos")
-    candidate_paths = (
-        os.path.join(photos_directory, application or "", file_name or ""),
-        os.path.join(photos_directory, file_name or ""),
-    )
-    for candidate_path in candidate_paths:
-        if file_name and os.path.exists(candidate_path):
-            return candidate_path
-    if file_name and os.path.isdir(photos_directory):
-        for current_directory, _, file_names in os.walk(photos_directory):
-            if file_name in file_names:
-                return os.path.join(current_directory, file_name)
-    return exported_path or original_path
 
 
 def pick_device():
@@ -174,7 +155,7 @@ class ImageAnalyzer:
         for number, photo in enumerate(photos, 1):
             print(f"  [postęp] obrazy {number}/{len(photos)}")
             _, original_path, exported_path, app, name, _, _ = photo
-            image_path = resolve_image(self.database_path, exported_path, original_path, app, name)
+            image_path = resolve_media(self.database_path, "Photos", exported_path, original_path, app, name)
             if not image_path or not os.path.exists(image_path):
                 self.save_error(connection, photo, image_path, "plik niedostepny")
                 failed += 1
@@ -197,9 +178,7 @@ def main():
     parser = argparse.ArgumentParser(description="Opisuje zdjęcia (BLIP) i wykrywa na nich obiekty (YOLO)")
     parser.add_argument("db", nargs="?", default=None, help="data.db runu (domyslnie: najnowszy w data/results)")
     args = parser.parse_args()
-    database_path = args.db or newest_db()
-    if not database_path or not os.path.exists(database_path):
-        parser.error("nie znaleziono data.db - uruchom najpierw collect_extracted_data.py albo podaj sciezke")
+    database_path = find_database(parser, args.db)
     ImageAnalyzer(database_path).run()
 
 

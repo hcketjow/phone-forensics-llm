@@ -9,7 +9,7 @@ import numpy
 import torch
 from faster_whisper import WhisperModel
 
-from databases import ensure_column, newest_db
+from databases import ensure_column, find_database, resolve_media
 
 WHISPER_MODEL = "small"
 CONFIDENCE_MIN = 0.60
@@ -27,25 +27,6 @@ def decode_audio_array(audio_path, sample_rate=16000):
     if process.returncode != 0:
         raise RuntimeError("ffmpeg nie zdekodowal audio: " + process.stderr.decode(errors="ignore")[-300:])
     return numpy.frombuffer(process.stdout, dtype=numpy.float32).copy()
-
-
-def resolve_audio(database_path, exported_path, original_path, application, file_name):
-    for candidate_path in (exported_path, original_path):
-        if candidate_path and os.path.exists(candidate_path):
-            return candidate_path
-    voices_directory = os.path.join(os.path.dirname(os.path.abspath(database_path)), "Voices")
-    candidate_paths = (
-        os.path.join(voices_directory, application or "", file_name or ""),
-        os.path.join(voices_directory, file_name or ""),
-    )
-    for candidate_path in candidate_paths:
-        if file_name and os.path.exists(candidate_path):
-            return candidate_path
-    if file_name and os.path.isdir(voices_directory):
-        for current_directory, _, file_names in os.walk(voices_directory):
-            if file_name in file_names:
-                return os.path.join(current_directory, file_name)
-    return exported_path or original_path
 
 
 class Transcriber:
@@ -118,7 +99,7 @@ class Transcriber:
         succeeded = failed = 0
         for number, (artifact, original_path, exported_path, app, name, file_time_utc) in enumerate(voices, 1):
             print(f"  [postęp] nagrania {number}/{len(voices)}")
-            audio_path = resolve_audio(self.database_path, exported_path, original_path, app, name)
+            audio_path = resolve_media(self.database_path, "Voices", exported_path, original_path, app, name)
             if not audio_path or not os.path.exists(audio_path):
                 result = {"error": "plik niedostepny"}
             else:
@@ -149,9 +130,7 @@ def main():
     parser = argparse.ArgumentParser(description="Zamienia nagrania głosowe na tekst (Whisper, offline)")
     parser.add_argument("db", nargs="?", default=None, help="data.db runu (domyslnie: najnowszy w data/results)")
     args = parser.parse_args()
-    database_path = args.db or newest_db()
-    if not database_path or not os.path.exists(database_path):
-        parser.error("nie znaleziono data.db - uruchom najpierw collect_extracted_data.py albo podaj sciezke")
+    database_path = find_database(parser, args.db)
     Transcriber(database_path).run()
 
 

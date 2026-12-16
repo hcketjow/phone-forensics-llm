@@ -2,10 +2,9 @@ import argparse
 import os
 import shutil
 import sqlite3
-from datetime import datetime
-
 from aleapp import extract_and_import
 from config import OLLAMA_NUM_GPU, OLLAMA_WORKERS, RESULTS_DIR
+from databases import find_database, new_run_directory
 from agent_domains import DOMAINS
 from agents import run_agents
 from ocr import TextRecognizer
@@ -16,18 +15,10 @@ from translation import TRANSLATED_COLUMNS, Translator
 from unified import build_or_warn
 
 
-def existing_database(path):
-    if not path or not os.path.isfile(path):
-        raise FileNotFoundError(f"nie znaleziono bazy SQLite: {path}")
-    return os.path.abspath(path)
-
-
 def copy_database_to_results(database_path, results=RESULTS_DIR):
     source_directory = os.path.dirname(os.path.abspath(database_path))
     source_name = os.path.basename(source_directory).replace(" ", "_") or "extraction"
-    run_directory = os.path.join(results, f"{source_name}_processed_{datetime.now():%Y-%m-%d_%H%M%S}")
-    os.makedirs(run_directory)
-    output_database = os.path.join(run_directory, "data.db")
+    run_directory, output_database = new_run_directory(results, f"{source_name}_processed")
     shutil.copy2(database_path, output_database)
 
     for media_directory in ("Photos", "Voices"):
@@ -76,8 +67,8 @@ def main():
 
     database_path = None
     if args.database:
+        source_database = os.path.abspath(find_database(parser, args.database))
         try:
-            source_database = existing_database(args.database)
             run_directory, database_path = copy_database_to_results(source_database, args.results)
             print(f"[1/4] Ekstrakcja pominięta; kopia: {database_path}")
             print(f"  katalog: {run_directory}")

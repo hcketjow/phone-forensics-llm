@@ -21,7 +21,7 @@ except ImportError:
 
 from adapters import ADAPTERS, APP_NAMES, FINAL_ADAPTERS, MESSENGERS, OptionalTable, TABLES, VIEWS
 from config import RESULTS_DIR
-from databases import FTS_SUFFIXES
+from databases import FTS_SUFFIXES, new_run_directory
 from file_artifacts import (
     TOKEN, cluster_times, image_gps, ims_log_events, maps_cache_points, maps_route_points,
     maps_storage_points, mtk_last_fix, service_start_times, video_gps,
@@ -931,9 +931,7 @@ def extraction_name(path):
 
 
 def extract(extraction, results=RESULTS_DIR, no_media=False):
-    run_dir = os.path.join(results, f"{extraction_name(extraction)}_{datetime.now():%Y-%m-%d_%H%M%S}")
-    os.makedirs(run_dir)
-    database_path = os.path.join(run_dir, "data.db")
+    run_dir, database_path = new_run_directory(results, extraction_name(extraction))
     with tempfile.TemporaryDirectory() as temp_dir:
         raw = os.path.join(temp_dir, "raw.db")
         Collector(extraction, database_path, raw).run()
