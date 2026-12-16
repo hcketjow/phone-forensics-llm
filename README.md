@@ -147,9 +147,9 @@ RTX 4060 8 GB (sterownik 610.60), Python 3.12.9, Ollama 0.40.1, ALEAPP 2026.5.0.
 |---|---|---|---|
 | Bielik 11B v3.0 Instruct, kwantyzacja Q4_K_M (Ollama, 6,7 GB) | `SpeakLeash/bielik-11b-v3.0-instruct:Q4_K_M` | czat, tłumaczenie, agenci, nazwy tematów | `BIELIK_MODEL` w `src/config.py` |
 | bge-m3 (Ollama, 1,2 GB) | `bge-m3` | embeddingi: wyszukiwanie w czacie, tematy, kontrola przekładów i odpowiedzi | `EMBED_MODEL` w `src/gui/embeddings.py` |
-| Whisper small (faster-whisper) | `small` repozytorium Hugging Face `Systran/faster-whisper-small` | transkrypcja nagrań | `WHISPER_MODEL` w `src/transcription.py` |
-| BLIP base | `Salesforce/blip-image-captioning-base` (Hugging Face) | opis sceny zdjęcia | `CAPTION_MODEL` w `src/images.py` |
-| YOLO26 nano (Ultralytics) | plik wag `yolo26n.pt` | wykrywanie obiektów na zdjęciach | `YOLO_WAGI` w `src/images.py` |
+| Whisper small (faster-whisper) | `small` repozytorium Hugging Face `Systran/faster-whisper-small` | transkrypcja nagrań | `WHISPER_MODEL` w `src/config.py` |
+| BLIP base | `Salesforce/blip-image-captioning-base` (Hugging Face) | opis sceny zdjęcia | `CAPTION_MODEL` w `src/config.py` |
+| YOLO26 nano (Ultralytics) | plik wag `yolo26n.pt` | wykrywanie obiektów na zdjęciach | `YOLO_WAGI` w `src/config.py` |
 
 Plik `yolo26n.pt` jest wczytywany ze ścieżki względnej, czyli z bieżącego katalogu – skrypty
 uruchamiaj z katalogu głównego repozytorium. Pliki `*.pt` są w `.gitignore`.
@@ -252,9 +252,9 @@ ollama list
 ## 5. Układ katalogów i konfiguracja
 
 System nie ma pliku konfiguracyjnego. Ścieżki podaje się w argumentach poleceń
-(`python src/pipeline.py --help`). Stałe używane przez kilka modułów (katalog wyników, model
-Bielik, okno kontekstu Ollamy) są w `src/config.py`, a pozostałe na początku modułu, który ich
-używa, np. model i próg YOLO w `src/images.py`, model Whisper w `src/transcription.py`.
+(`python src/pipeline.py --help`). Ustawienia, które można zmieniać (katalog wyników, modele
+Bielik, Whisper, BLIP i YOLO, progi pewności, okno kontekstu Ollamy), są w `src/config.py`.
+Pozostałe stałe są na początku modułu, który ich używa.
 
 ```
 phone-forensics-llm/

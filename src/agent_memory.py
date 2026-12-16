@@ -7,6 +7,7 @@ from datetime import datetime
 
 from config import PROJECT_DIR
 from agent_domains import DOMAINS
+from enums import Stage
 
 MEMORY_PATH = os.path.join(PROJECT_DIR, "data", "agent_memory.db")
 SCHEMA = """
@@ -99,15 +100,15 @@ def seed_from_database(database_path, source=None):
     counts = {"selection": 0, "analysis": 0, "verification": 0}
     for domain, stage, copied_table, decision, reason, details in database.execute(
             "SELECT domain, stage, copied_table, decision, reason, details FROM agent_decisions "
-            "WHERE stage IN ('selekcja', 'tabela', 'weryfikacja') AND copied_table IS NOT NULL"):
+            "WHERE stage IN (?, ?, ?) AND copied_table IS NOT NULL", (Stage.SELECTION, Stage.TABLE, Stage.VERIFICATION)):
         table = catalog.get(copied_table)
         if table is None:
             continue
         details = json.loads(details) if details else {}
-        if stage == "selekcja" and decision == "pominięta" and "indeks pełnotekstowy" not in (reason or ""):
+        if stage == Stage.SELECTION and decision == "pominięta" and "indeks pełnotekstowy" not in (reason or ""):
             memory.remember_selection(table, domain, False, "")
             counts["selection"] += 1
-        elif stage == "tabela" and "mapping" in details:
+        elif stage == Stage.TABLE and "mapping" in details:
             selected_by = str(details.get("selected_by") or "")
             memory.remember_selection(table, domain, selected_by.startswith("model:"), selected_by[7:] if selected_by.startswith("model:") else "")
             memory.remember_analysis(table, domain, {"decision": details.get("model_decision"), "reason": details.get("model_reason"),
@@ -115,7 +116,7 @@ def seed_from_database(database_path, source=None):
                                                      "mapping": details["mapping"], "second_opinion": details.get("second_opinion")})
             counts["selection"] += 1
             counts["analysis"] += 1
-        elif stage == "weryfikacja" and decision in ("potwierdzona", "szum (weryfikacja)"):
+        elif stage == Stage.VERIFICATION and decision in ("potwierdzona", "szum (weryfikacja)"):
             kind = DOMAINS[domain].verify_label if decision == "potwierdzona" else (reason or "").split(":", 1)[0]
             memory.remember_verification(table, domain, kind, reason)
             counts["verification"] += 1

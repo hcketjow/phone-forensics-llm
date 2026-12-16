@@ -9,11 +9,9 @@ import numpy
 import torch
 from faster_whisper import WhisperModel
 
+from config import CONFIDENCE_MIN, NO_SPEECH_MAX, WHISPER_MODEL
 from databases import ensure_column, find_database, resolve_media
 
-WHISPER_MODEL = "small"
-CONFIDENCE_MIN = 0.60
-NO_SPEECH_MAX = 0.60
 TRANSCRIPTIONS = """CREATE TABLE IF NOT EXISTS transcriptions (
     artifact, path, app, name, language, language_prob REAL, text,
     avg_confidence REAL, low_conf_segments INTEGER, segments INTEGER,

@@ -3,6 +3,7 @@ import os
 import re
 
 from contact_names import number_key
+from enums import Reliability
 from geo import haversine_km
 from gui import analysis, records
 from gui.periods import in_period
@@ -10,9 +11,9 @@ from gui.timeframe import Timeframe, phone_zone
 
 APP_NAMES = {"com.whatsapp": "WhatsApp", "com.samsung.android.messaging": "SMS", "com.android.providers.telephony": "SMS",
              "com.samsung.android.providers.contacts": "SMS"}
-RELIABILITY = {records.DEVICE: "wysoka", records.UNTIMED: "wysoka", records.BUFFER: "niska", records.SEARCHED: "średnia",
-               records.ROUTE: "niska", records.SUGGESTED: "niska"}
-RELIABILITY_RANK = {"wysoka": 0, "średnia": 1, "niska": 2}
+RELIABILITY = {records.DEVICE: Reliability.HIGH, records.UNTIMED: Reliability.HIGH, records.BUFFER: Reliability.LOW,
+               records.SEARCHED: Reliability.MEDIUM, records.ROUTE: Reliability.LOW, records.SUGGESTED: Reliability.LOW}
+RELIABILITY_RANK = {Reliability.HIGH: 0, Reliability.MEDIUM: 1, Reliability.LOW: 2}
 KIND = {records.DEVICE: "pozycja urządzenia", records.UNTIMED: "pozycja urządzenia bez czasu", records.BUFFER: "bufor Map (czas zapisu pliku)",
         records.SEARCHED: "wyszukane w Mapach", records.ROUTE: "cel trasy", records.SUGGESTED: "inne dane Map"}
 FILE_COLUMNS = ("path", "exported_path", "path_in_extraction")

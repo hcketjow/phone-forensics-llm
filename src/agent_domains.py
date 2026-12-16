@@ -1,4 +1,5 @@
 from agent_fields import Domain, Field
+from enums import Reliability
 
 LOCATIONS = Domain(
     name="lokalizacje",
@@ -23,9 +24,9 @@ LOCATIONS = Domain(
     mention_goal="nazwy miejsc, adresy, współrzędne i opisy położenia (np. 'jestem pod dworcem')",
     mention_field="place",
     mention_roles=(
-        ("użytkownik jest lub był w tym miejscu", "średnia"),
-        ("plan, spotkanie lub cel podróży użytkownika", "niska"),
-        ("miejsce związane z inną osobą (rozmówcą, rodziną)", "niska"),
+        ("użytkownik jest lub był w tym miejscu", Reliability.MEDIUM),
+        ("plan, spotkanie lub cel podróży użytkownika", Reliability.LOW),
+        ("miejsce związane z inną osobą (rozmówcą, rodziną)", Reliability.LOW),
         ("ogólna wzmianka (wiadomości, temat rozmowy, reklama)", None),
     ),
     mention_value="wyłącznie nazwa miejsca, adres lub współrzędne – nie czas, nie termin, nie osoba",
@@ -64,8 +65,8 @@ PEOPLE = Domain(
     mention_goal="imiona, nazwiska, pseudonimy, numery telefonów i adresy e-mail osób",
     mention_field="name",
     mention_roles=(
-        ("rozmówca lub kontakt użytkownika", "średnia"),
-        ("osoba wspomniana w rozmowie", "niska"),
+        ("rozmówca lub kontakt użytkownika", Reliability.MEDIUM),
+        ("osoba wspomniana w rozmowie", Reliability.LOW),
         ("ogólna wzmianka (osoba publiczna, reklama, stopka)", None),
     ),
     mention_value="imię, nazwisko, pseudonim, numer telefonu lub e-mail – nie sama rola, zawód ani relacja",

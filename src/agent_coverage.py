@@ -1,6 +1,7 @@
 import argparse
 import sqlite3
 from datetime import datetime
+from enums import FoundBy
 from text_keys import phone_key, plain
 
 COVERAGE_TABLE = "agent_pokrycie"
@@ -27,10 +28,10 @@ def url_key(value):
 
 CHECKS = (
     ("lokalizacje", "SELECT latitude, longitude FROM locations WHERE reliability != 'szum dekodera' AND COALESCE(source, '') NOT LIKE '%place cache%'",
-     "SELECT latitude, longitude FROM agent_lokalizacje WHERE found_by != 'artefakt'", coordinate_key),
+     f"SELECT latitude, longitude FROM agent_lokalizacje WHERE found_by != '{FoundBy.ARTIFACT}'", coordinate_key),
     ("lokalizacje (nazwy)", "SELECT place FROM locations WHERE place IS NOT NULL AND COALESCE(source, '') NOT LIKE '%place cache%'",
-     "SELECT place FROM agent_lokalizacje WHERE found_by != 'artefakt' UNION ALL SELECT address FROM agent_lokalizacje "
-     "WHERE found_by != 'artefakt'", text_key),
+     f"SELECT place FROM agent_lokalizacje WHERE found_by != '{FoundBy.ARTIFACT}' UNION ALL SELECT address FROM agent_lokalizacje "
+     f"WHERE found_by != '{FoundBy.ARTIFACT}'", text_key),
     ("osoby (numery)", "SELECT value FROM contacts", "SELECT phone FROM agent_osoby UNION ALL SELECT handle FROM agent_osoby",
      phone_key),
     ("osoby (nazwy)", "SELECT name FROM contacts", "SELECT name FROM agent_osoby", text_key),

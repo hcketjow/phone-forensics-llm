@@ -10,12 +10,9 @@ from PIL import Image
 from transformers import BlipForConditionalGeneration, BlipProcessor
 from ultralytics import YOLO
 
+from config import CAPTION_MAX_TOKENS, CAPTION_MODEL, YOLO_PROG, YOLO_WAGI
 from databases import ensure_column, find_database, resolve_media
 
-YOLO_WAGI = "yolo26n.pt"
-YOLO_PROG = 0.4
-CAPTION_MODEL = "Salesforce/blip-image-captioning-base"
-CAPTION_MAX_TOKENS = 40
 IMAGE_ANALYSIS = """CREATE TABLE IF NOT EXISTS image_analysis (artifact, path, app, name, taken_utc, file_time_utc,
     img_w INTEGER, img_h INTEGER, description, description_lang, objects INTEGER, labels, model, error,
     translated_text, translation_model)"""

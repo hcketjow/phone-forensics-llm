@@ -9,6 +9,7 @@ from config import PROJECT_DIR
 from agent_domains import DOMAINS as AGENT_DOMAINS
 from contact_names import lid_numbers, number_key
 from databases import table_columns, table_exists
+from enums import FoundBy
 from text_keys import plain, seconds
 
 RAW = {"events", "app_data", "settings", "files", "sources", "table_catalog", "aleapp_kontrola"}
@@ -49,7 +50,7 @@ def aleapp_contact(row):
 
 
 def found_by(row):
-    return {"tekst": "agent (tekst)", "artefakt": "dekoder"}.get(row.get("found_by"), "agent")
+    return {FoundBy.TEXT: "agent (tekst)", FoundBy.ARTIFACT: "dekoder"}.get(row.get("found_by"), "agent")
 
 
 def location_method(row):
