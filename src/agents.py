@@ -696,6 +696,10 @@ def split_batches(items, size_of, max_items, max_size):
     return batches
 
 
+def token_batches(items, render, max_items, max_tokens):
+    return split_batches(items, lambda item: estimate_tokens(render(item)), max_items, max_tokens)
+
+
 def ensure_decisions_table(database):
     database.execute(f"CREATE TABLE IF NOT EXISTS agent_decisions ({DECISIONS_SCHEMA})")
 
@@ -1005,9 +1009,8 @@ def select_shared(llm, agents, rules, tables, workers=1, profiles=None, memory=N
     if len(unknown) < len(groups):
         print(f"  pamięć decyzji: {len(groups) - len(unknown)} z {len(groups)} struktur znanych z innych telefonów")
     groups = unknown
-    batches = split_batches(groups, lambda group: estimate_tokens(
-        f"{group[0]['app']} / {group[0]['db_file']} / {group[0]['original_table']}: {group[0]['columns'][:250]}{content(group)}"),
-        TRIAGE_BATCH, TRIAGE_TOKENS)
+    batches = token_batches(groups, lambda group: f"{group[0]['app']} / {group[0]['db_file']} / {group[0]['original_table']}: "
+                            f"{group[0]['columns'][:250]}{content(group)}", TRIAGE_BATCH, TRIAGE_TOKENS)
     print(f"  katalog: {len(tables)} tabel, {len(groups)} unikalnych struktur, {len(batches)} partii")
     calls = []
     for batch in batches:
