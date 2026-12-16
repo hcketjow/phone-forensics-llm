@@ -11,14 +11,13 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from config import BIELIK_MODEL, OLLAMA_NUM_GPU, PROJECT_DIR
+from config import BIELIK_MODEL, OLLAMA_NUM_GPU, OLLAMA_URL, PROJECT_DIR
 from gui import clusters, embeddings, jobs, owners, records, tabs, tools, topics
 from gui.store import case_store, now
 from ollama_env import estimate_tokens, request_ctx
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 CHAT_PROMPT = os.path.join(PROJECT_DIR, "prompts", "case_chat.md")
-OLLAMA = "http://127.0.0.1:11434"
 CHAT_OPTIONS = {"temperature": 0, "num_ctx": 8192, "num_predict": 1200, "repeat_penalty": 1.1, "num_gpu": OLLAMA_NUM_GPU}
 CHAT_HISTORY_TURNS = 6
 CHAT_HISTORY_TOKENS = 1500
@@ -287,14 +286,14 @@ class Handler(BaseHTTPRequestHandler):
     def phone_topics(self, query, phone_id):
         phone = phone_or_404(phone_id)
         ready_db(phone)
-        if not embeddings.available(OLLAMA):
+        if not embeddings.available(OLLAMA_URL):
             raise ApiError(409, "brak modelu embeddingów – uruchom: ollama pull bge-m3")
-        self.send_json(topics.start(phone, OLLAMA))
+        self.send_json(topics.start(phone, OLLAMA_URL))
 
     def phone_topics_refresh(self, query, phone_id):
         phone = phone_or_404(phone_id)
         ready_db(phone)
-        self.send_json(topics.start(phone, OLLAMA, force=True))
+        self.send_json(topics.start(phone, OLLAMA_URL, force=True))
 
     def case_network(self, query, case_id):
         self.send_json(clusters.contact_network(case_or_404(case_id)["phones"]))
@@ -372,7 +371,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with open(CHAT_PROMPT, encoding="utf-8") as prompt_file:
                 rules = prompt_file.read().strip()
-            text = tools.answer(case, question, history, rules, OLLAMA, BIELIK_MODEL,
+            text = tools.answer(case, question, history, rules, OLLAMA_URL, BIELIK_MODEL,
                                 {**CHAT_OPTIONS, "num_ctx": request_ctx(CHAT_OPTIONS["num_ctx"])}, emit, **options)
             case_store.add_chat(case["id"], "assistant", text)
         except Exception as error:

@@ -12,7 +12,7 @@ try:
 except ImportError:
     reverse_geocoder = None
 
-from config import BIELIK_MODEL, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, OLLAMA_WORKERS, PROJECT_DIR
+from config import BIELIK_MODEL, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, OLLAMA_URL, OLLAMA_WORKERS, PROJECT_DIR
 from agent_coverage import coverage, print_report
 from agent_domains import DOMAINS
 from agent_memory import AgentMemory
@@ -77,8 +77,8 @@ def system_sender(sender):
 
 
 class OllamaJSON:
-    def __init__(self, model_name=BIELIK_MODEL, endpoint="http://127.0.0.1:11434",
-                 timeout=LLM_TIMEOUT_S, retries=3, num_ctx=AGENT_NUM_CTX, num_gpu=OLLAMA_NUM_GPU):
+    def __init__(self, model_name=BIELIK_MODEL, endpoint=OLLAMA_URL,
+                 timeout=LLM_TIMEOUT_S, retries=3, num_ctx=AGENT_NUM_CTX, num_gpu: int | None = OLLAMA_NUM_GPU):
         self.model_name = model_name
         self.num_gpu = num_gpu
         self.endpoint = endpoint.rstrip("/")
@@ -1041,8 +1041,8 @@ def select_shared(llm, agents, rules, tables, workers=1, profiles=None, memory=N
     return {name: list(found.values()) for name, found in chosen.items()}
 
 
-def run_agents(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, endpoint="http://127.0.0.1:11434",
-               max_tables=None, use_tables=True, use_texts=True, num_gpu=OLLAMA_NUM_GPU, workers=OLLAMA_WORKERS,
+def run_agents(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, endpoint=OLLAMA_URL,
+               max_tables=None, use_tables=True, use_texts=True, num_gpu: int | None = OLLAMA_NUM_GPU, workers=OLLAMA_WORKERS,
                use_memory=True):
     unknown = [name for name in names if name not in DOMAINS]
     if unknown:
@@ -1154,8 +1154,8 @@ def reapply_saved(database, agents):
         database.commit()
 
 
-def run_verify_only(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, endpoint="http://127.0.0.1:11434",
-                    num_gpu=OLLAMA_NUM_GPU):
+def run_verify_only(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, endpoint=OLLAMA_URL,
+                    num_gpu: int | None = OLLAMA_NUM_GPU):
     with open(RULES_PATH, encoding="utf-8") as rules_file:
         rules = rules_file.read().strip()
     llm = OllamaJSON(model, endpoint, num_gpu=num_gpu)
@@ -1188,7 +1188,7 @@ def main():
     parser.add_argument("--agents", default=",".join(DOMAINS),
                         help=f"lista agentów oddzielona przecinkami (dostępni: {', '.join(DOMAINS)})")
     parser.add_argument("--model", default=BIELIK_MODEL, help="model w Ollama")
-    parser.add_argument("--ollama", default="http://127.0.0.1:11434", help="adres API Ollamy")
+    parser.add_argument("--ollama", default=OLLAMA_URL, help="adres API Ollamy")
     parser.add_argument("--max-tables", type=int, help="analizuj najwyżej N kandydatów (do testów)")
     parser.add_argument("--skip-tables", action="store_true", help="pomija przegląd tabel aplikacji")
     parser.add_argument("--skip-texts", action="store_true", help="pomija wyszukiwanie wzmianek w tekstach")

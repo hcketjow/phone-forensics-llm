@@ -31,7 +31,7 @@ from file_times import correct_file_times
 from geo import plausible_point, zone_reference
 from timeutil import to_utc, webkit_to_utc
 from transcription import Transcriber
-from translation import TRANSLATED_COLUMNS, Translator
+from translation import Translator, translate_database
 
 APP_DIRS = ["data/data/", "data/user/0/", "data/user_de/0/", "Android/data/", "Android/media/"]
 CATEGORIES = {
@@ -957,12 +957,7 @@ def main():
         Transcriber(path).run()
     if args.translate:
         print("\nTranslation (Bielik via Ollama):")
-        translator = Translator()
-        connection = sqlite3.connect(path)
-        for table, column in TRANSLATED_COLUMNS:
-            translator.translate_table(connection, table, column)
-        connection.commit()
-        connection.close()
+        translate_database(Translator(), path)
     print("\nResult:", run_dir)
 
 

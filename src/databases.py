@@ -7,7 +7,7 @@ from config import RESULTS_DIR
 FTS_SUFFIXES = ("_content", "_segments", "_segdir", "_docsize", "_stat", "_data", "_idx", "_config")
 
 
-def newest_db(results_dir=RESULTS_DIR):
+def newest_db(results_dir=RESULTS_DIR) -> str | None:
     paths = sorted(glob.glob(os.path.join(results_dir, "*", "data.db")), key=os.path.getmtime)
     return (paths or [None])[-1]
 
@@ -19,7 +19,7 @@ def new_run_directory(results, name):
     return run_directory, os.path.join(run_directory, "data.db")
 
 
-def find_database(parser, path):
+def find_database(parser, path: str | None) -> str:
     database_path = path or newest_db()
     if not database_path or not os.path.isfile(database_path):
         parser.error(f"nie znaleziono bazy data.db: {database_path or 'brak wyników w data/results'} "

@@ -7,7 +7,7 @@ from collections import Counter
 import requests
 
 from databases import ensure_column, find_database, table_columns
-from config import BIELIK_MODEL, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU
+from config import BIELIK_MODEL, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, OLLAMA_URL
 from ollama_env import request_ctx
 
 POLISH = set("""i w z na do nie to jest się sie że ze jak co o po za od dla ale czy już juz tak mnie mi ci cię cie tu tam też tez być byc mam masz
@@ -63,7 +63,7 @@ def checked(original, translated, endpoint):
 
 
 class Translator:
-    def __init__(self, model_name=BIELIK_MODEL, endpoint="http://127.0.0.1:11434", timeout=600, retries=3, num_gpu=OLLAMA_NUM_GPU):
+    def __init__(self, model_name=BIELIK_MODEL, endpoint=OLLAMA_URL, timeout=600, retries=3, num_gpu: int | None = OLLAMA_NUM_GPU):
         self.model_name = model_name
         self.num_gpu = num_gpu
         self.endpoint = endpoint.rstrip("/")
@@ -153,20 +153,23 @@ class Translator:
         return len(rows)
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Tlumaczenie tresci przez lokalny model LLM Bielik.")
-    parser.add_argument("db", nargs="?", help="data.db runu (domyslnie: skonfigurowana ekstrakcja)")
-    parser.add_argument("--model", default=BIELIK_MODEL, help="nazwa modelu w Ollama")
-    parser.add_argument("--endpoint", default="http://127.0.0.1:11434", help="adres API Ollama")
-    args = parser.parse_args()
-    database_path = find_database(parser, args.db)
-
-    translator = Translator(args.model, args.endpoint)
+def translate_database(translator, database_path):
     connection = sqlite3.connect(database_path)
     for table, column in TRANSLATED_COLUMNS:
         translator.translate_table(connection, table, column)
     connection.commit()
     connection.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Tlumaczenie tresci przez lokalny model LLM Bielik.")
+    parser.add_argument("db", nargs="?", help="data.db runu (domyslnie: skonfigurowana ekstrakcja)")
+    parser.add_argument("--model", default=BIELIK_MODEL, help="nazwa modelu w Ollama")
+    parser.add_argument("--endpoint", default=OLLAMA_URL, help="adres API Ollama")
+    args = parser.parse_args()
+    database_path = find_database(parser, args.db)
+
+    translate_database(Translator(args.model, args.endpoint), database_path)
     print(f"\nTlumaczenia zapisano w {database_path}")
 
 

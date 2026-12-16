@@ -276,7 +276,7 @@ phone-forensics-llm/
   (`.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tar.xz`) albo gotową bazę `data.db`.
 - **Katalog wyników:** `--results <katalog>` (domyślnie `data/results`).
 - **Model i Ollama:** `--model` i `--ollama` w `src/pipeline.py`; GUI łączy się zawsze
-  z `http://127.0.0.1:11434` (`OLLAMA` w `src/gui/server.py`).
+  z `http://127.0.0.1:11434` (`OLLAMA_URL` w `src/config.py`).
 - **Port GUI:** `python src/gui_app.py --port <numer>` (domyślnie 8765).
 
 ## 6. Szybki start
