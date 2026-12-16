@@ -5,7 +5,7 @@ from aleapp import extract_and_import
 from config import BIELIK_MODEL, OLLAMA_NUM_GPU, OLLAMA_URL, OLLAMA_WORKERS, RESULTS_DIR
 from databases import find_database, new_run_directory
 from agent_domains import DOMAINS
-from agents import run_agents
+from agents import agent_names, gpu_layers, run_agents
 from ocr import TextRecognizer
 from collect_extracted_data import extract
 from images import ImageAnalyzer, free_gpu
@@ -87,14 +87,14 @@ def main():
         print("[3/4] Transkrypcja nagrań Whisper")
         Transcriber(database_path).run()
     free_gpu()
-    num_gpu = None if args.num_gpu.lower() == "auto" else int(args.num_gpu)
+    num_gpu = gpu_layers(args.num_gpu)
 
     if not args.skip_translation:
         print("[4/4] Tłumaczenie Bielikiem")
         translate_database(Translator(args.model, args.ollama, num_gpu=num_gpu), database_path)
     if args.with_agents:
         print("Agenci LLM (wyszukiwanie danych i odrzucanie szumu)")
-        run_agents(database_path, [name.strip() for name in args.agents.split(",") if name.strip()],
+        run_agents(database_path, agent_names(args.agents),
                    args.model, args.ollama, num_gpu=num_gpu, workers=args.workers, use_memory=not args.no_memory)
     print("Wspólne tabele danych (adaptery, dekodery, agenci, media)")
     build_or_warn(database_path)

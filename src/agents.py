@@ -4,6 +4,7 @@ import os
 import re
 import sqlite3
 import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import requests
@@ -53,6 +54,48 @@ ARTIFACT_RELIABILITY = {"fizyczna": "wysoka", "aktywność użytkownika": "śred
 BLIND_DECODERS = ("GPS HAL",)
 SKIPPED_ARTIFACT_SOURCES = ("place cache",)
 ARTIFACT_MODEL = "dekoder (bez modelu)"
+DECISION_COLUMNS = ("run_at", "domain", "stage", "copied_table", "db_file", "original_table", "text_batch", "app",
+                    "decision", "reason", "details", "rows_saved", "rows_rejected", "model")
+TABLE_STAGES = ("selekcja", "tabela", "weryfikacja")
+VERIFY_SAMPLE = 5
+DICTIONARY_MIN_ROWS = 500
+NOISE_KINDS = {
+    "konfiguracja lub ustawienia": "parametry, flagi, listy dozwolonych",
+    "pamięć podręczna, indeks lub kopia danych": "cache, indeksy wyszukiwania, bufory",
+    "telemetria, logi lub statystyki": "zdarzenia diagnostyczne wysyłane do producenta",
+    "lista lub katalog (np. aplikacji, kont, plików wbudowanych)": "spis rzeczy bez działań użytkownika w czasie",
+    "zasoby aplikacji (ikony, naklejki, szablony, prognozy)": "treści dostarczone przez aplikację",
+    "przewidywania lub podpowiedzi systemu": "co system przewiduje, nie co użytkownik zrobił",
+    "słownik lub baza wbudowana w aplikację": "lista miast, krajów, nazw lub słów dostarczona z aplikacją",
+}
+NOISE_CATEGORY = re.compile(r"(?i)konfiguracj|ustawie[nń]|eksperyment|pami[eę][cć] podr|cache|telemetr|statystyk|diagnosty|token|synchronizacj|słownik|zasob")
+VALIDATED_KINDS = ("label", "handle", "phone", "email", "body", "url", "package", "mac", "path")
+DECISIONS_SCHEMA = """run_at, domain, stage, copied_table, db_file, original_table, text_batch, app, decision, reason,
+    details, rows_saved INTEGER, rows_rejected INTEGER, model"""
+
+
+def load_rules():
+    with open(RULES_PATH, encoding="utf-8") as rules_file:
+        return rules_file.read().strip()
+
+
+def agent_names(text):
+    return [name.strip() for name in text.split(",") if name.strip()]
+
+
+def table_source(db_file, original_table):
+    return f"{os.path.basename(db_file)} / {original_table}"
+
+
+def available_columns(table, records):
+    if table["kind"].startswith("key-value"):
+        return set(records[0][1])
+    return {column.strip() for column in table["columns"].split(",")}
+
+
+def print_coverage(database_path):
+    print("\nPokrycie względem tabel z adapterów")
+    print_report(coverage(database_path))
 
 
 def locality_names(points):
@@ -90,7 +133,7 @@ class OllamaJSON:
             return self.num_ctx, needed
         return -(-needed // 1024) * 1024, needed
 
-    def ask(self, system, user, schema):
+    def ask(self, system, user, schema) -> dict:
         last_error = None
         num_ctx, estimated = self.window(system, user)
         for attempt in range(1, self.retries + 1):
@@ -155,7 +198,7 @@ def build_row(domain, mapping, record, hard_only=False):
 
 def mention_row(domain, value):
     names = {field.name: field for field in domain.fields}
-    row = {name: None for name in names}
+    row: dict[str, str | float | None] = {name: None for name in names}
     if "email" in names and clean_email(value):
         row["email"] = clean_email(value)
     elif "phone" in names and clean_phone(value) and re.fullmatch(r"[\d\s+()\-./]+", value.strip()):
@@ -280,9 +323,7 @@ class DomainAgent:
                                   f"({', '.join('?' * len(found_by))})", found_by)
             self.database.execute(f"DELETE FROM agent_decisions WHERE domain = ? AND stage IN "
                                   f"({', '.join('?' * len(stages))})", (self.domain.name, *stages))
-            names = ["time_utc"] + [field.name for field in self.domain.output_fields]
-            for row in self.database.execute(f"SELECT {', '.join(names)} FROM {self.domain.table}"):
-                self.seen.add(self.row_key(row[0], row[1:]))
+            self.reload_seen()
         else:
             self.database.execute(f"DROP TABLE IF EXISTS {self.domain.table}")
             self.database.execute(f"""CREATE TABLE {self.domain.table} (time_utc, {fields}, category, reliability,
@@ -313,6 +354,11 @@ class DomainAgent:
             reason, json.dumps(details, ensure_ascii=False) if details is not None else None,
             saved, rejected, model or self.llm.model_name))
         self.database.commit()
+
+    def reload_seen(self):
+        names = ["time_utc"] + [field.name for field in self.domain.output_fields]
+        self.seen = {self.row_key(row[0], row[1:])
+                     for row in self.database.execute(f"SELECT {', '.join(names)} FROM {self.domain.table}")}
 
     @staticmethod
     def row_key(time_utc, values):
@@ -428,7 +474,7 @@ class DomainAgent:
                   f"model ocenił tabelę jako szum na podstawie przykładów ({answer.get('reason')}), "
                   "ale rekord przeszedł walidację wartości")
         saved = rejected = 0
-        source = f"{os.path.basename(table['db_file'])} / {table['original_table']}"
+        source = table_source(table["db_file"], table["original_table"])
         senders = [column for column in (answer["mapping"][name] for name in self.domain.sender_fields
                                          if name in answer["mapping"]) if address_column(records, column)]
         system_rows = 0
@@ -484,17 +530,6 @@ class DomainAgent:
                     yield {"artifact": row[0], "time": to_utc(row[1]), "app": row[2], "source": table,
                            "text": text}
 
-    def text_batches(self):
-        batch, size = [], 0
-        for item in self.text_items():
-            if batch and (size + len(item["text"]) > TEXT_BATCH_CHARS or len(batch) >= TEXT_BATCH_ITEMS):
-                yield batch
-                batch, size = [], 0
-            batch.append(item)
-            size += len(item["text"])
-        if batch:
-            yield batch
-
     def process_artifacts(self):
         if not table_exists(self.database, "locations"):
             return
@@ -520,7 +555,7 @@ class DomainAgent:
                                  "why": "oznaczone przez ekstrakcję jako szum dekodera"})
                 continue
             latitude, longitude = clean_coordinates(raw_latitude, raw_longitude)
-            if latitude is None:
+            if latitude is None or longitude is None:
                 rejected.append({"artifact": artifact, "why": "niepoprawne współrzędne"})
                 continue
             note = ""
@@ -559,7 +594,7 @@ class DomainAgent:
                                            "reason": {"type": "string", "maxLength": 120}}}}}}
         totals = [0, 0]
         role_list = "\n".join(f"- {role}" for role in roles)
-        batches = list(self.text_batches())
+        batches = split_batches(self.text_items(), lambda item: len(item["text"]), TEXT_BATCH_ITEMS, TEXT_BATCH_CHARS)
         if self.skipped_senders:
             self.decide("tekst", "nadawcy systemowi", None, "pominięte",
                         "wiadomości od nadawców bez numeru (operator, alerty, reklamy) nie trafiają do modelu",
@@ -610,7 +645,7 @@ class DomainAgent:
                             break
                 if not value.strip():
                     why = "pusta wartość"
-                elif sentence is None:
+                elif sentence is None or item is None:
                     why = "wartości nie ma w tekście źródłowym"
                 elif self.domain.mention_reject and re.search(self.domain.mention_reject, value.strip()):
                     why = "wartość nie należy do dziedziny (np. czas zamiast miejsca, rola zamiast osoby)"
@@ -645,59 +680,22 @@ class DomainAgent:
         return totals
 
 
-def token_batches(items, render, max_items, max_tokens):
+def split_batches(items, size_of, max_items, max_size):
     batches, current, size = [], [], 0
     for item in items:
-        tokens = estimate_tokens(render(item))
-        if current and (len(current) >= max_items or size + tokens > max_tokens):
+        item_size = size_of(item)
+        if current and (len(current) >= max_items or size + item_size > max_size):
             batches.append(current)
             current, size = [], 0
         current.append(item)
-        size += tokens
+        size += item_size
     if current:
         batches.append(current)
     return batches
 
 
-DECISION_COLUMNS = ("run_at", "domain", "stage", "copied_table", "db_file", "original_table", "text_batch", "app",
-                    "decision", "reason", "details", "rows_saved", "rows_rejected", "model")
-TABLE_STAGES = ("selekcja", "tabela", "weryfikacja")
-VERIFY_SAMPLE = 5
-DICTIONARY_MIN_ROWS = 500
-NOISE_KINDS = {
-    "konfiguracja lub ustawienia": "parametry, flagi, listy dozwolonych",
-    "pamięć podręczna, indeks lub kopia danych": "cache, indeksy wyszukiwania, bufory",
-    "telemetria, logi lub statystyki": "zdarzenia diagnostyczne wysyłane do producenta",
-    "lista lub katalog (np. aplikacji, kont, plików wbudowanych)": "spis rzeczy bez działań użytkownika w czasie",
-    "zasoby aplikacji (ikony, naklejki, szablony, prognozy)": "treści dostarczone przez aplikację",
-    "przewidywania lub podpowiedzi systemu": "co system przewiduje, nie co użytkownik zrobił",
-    "słownik lub baza wbudowana w aplikację": "lista miast, krajów, nazw lub słów dostarczona z aplikacją",
-}
-NOISE_CATEGORY = re.compile(r"(?i)konfiguracj|ustawie[nń]|eksperyment|pami[eę][cć] podr|cache|telemetr|statystyk|diagnosty|token|synchronizacj|słownik|zasob")
-VALIDATED_KINDS = ("label", "handle", "phone", "email", "body", "url", "package", "mac", "path")
-
-
 def ensure_decisions_table(database):
-    database.execute("""CREATE TABLE IF NOT EXISTS agent_decisions (run_at, domain, stage, copied_table, db_file,
-        original_table, text_batch, app, decision, reason, details, rows_saved INTEGER, rows_rejected INTEGER, model)""")
-    if "target" not in {row[1] for row in database.execute("PRAGMA table_info(agent_decisions)")}:
-        return
-    catalog = table_exists(database, "table_catalog")
-    database.execute("ALTER TABLE agent_decisions RENAME TO agent_decisions_old")
-    database.execute("""CREATE TABLE agent_decisions (run_at, domain, stage, copied_table, db_file, original_table,
-        text_batch, app, decision, reason, details, rows_saved INTEGER, rows_rejected INTEGER, model)""")
-    database.execute(f"""INSERT INTO agent_decisions
-        SELECT old.run_at, old.domain, old.stage,
-               CASE WHEN old.stage IN {TABLE_STAGES} THEN old.target END,
-               {"catalog.db_file" if catalog else "NULL"},
-               CASE WHEN old.stage IN {TABLE_STAGES} THEN {"catalog.original_table" if catalog else "NULL"}
-                    WHEN old.stage = 'artefakt' THEN old.target END,
-               CASE WHEN old.stage = 'tekst' THEN old.target END,
-               old.app, old.decision, old.reason, old.details, old.rows_saved, old.rows_rejected, old.model
-        FROM agent_decisions_old old
-        {"LEFT JOIN table_catalog catalog ON catalog.copy_table = old.target AND old.stage IN " + str(TABLE_STAGES) if catalog else ""}""")
-    database.execute("DROP TABLE agent_decisions_old")
-    database.commit()
+    database.execute(f"CREATE TABLE IF NOT EXISTS agent_decisions ({DECISIONS_SCHEMA})")
 
 
 def structure_groups(tables):
@@ -707,7 +705,7 @@ def structure_groups(tables):
     return list(groups.values())
 
 
-def parallel_ask(llm, calls, workers=1):
+def parallel_ask(llm, calls, workers=1) -> Iterator[dict | RuntimeError]:
     def one(call):
         try:
             return llm.ask(*call)
@@ -758,7 +756,7 @@ def inspect_joint(llm, rules, agents, table, records, profile=None):
         sample = render_sample(keywords, records, key_value, priority)
         prompt = prompt.replace(sample, "\n".join(sample.split("\n")[:count])[:3000])
     answer = llm.ask(system, prompt, schema)
-    available = set(records[0][1]) if key_value else {column.strip() for column in table["columns"].split(",")}
+    available = available_columns(table, records)
     return {agent.domain.name: agent.clean_answer(answer.get(agent.domain.name), available) for agent in agents}
 
 
@@ -812,9 +810,8 @@ def process_candidates(database, llm, rules, agents, candidates, max_tables=None
             for agent in active:
                 cached = memory.analysis(table, agent.domain.name)
                 if cached and not (not cached.get("mapping") and agent.domain.name in forced):
-                    available = set(records[0][1]) if table["kind"].startswith("key-value") else \
-                        {column.strip() for column in table["columns"].split(",")}
-                    answers[agent.domain.name] = {**agent.clean_answer(cached, available), "from_memory": cached["from_memory"]}
+                    answers[agent.domain.name] = {**agent.clean_answer(cached, available_columns(table, records)),
+                                                  "from_memory": cached["from_memory"]}
             remaining = [agent for agent in active if agent.domain.name not in answers]
             if remaining:
                 fresh = inspect_joint(llm, rules, remaining, table, records, profile)
@@ -856,7 +853,7 @@ def fts_tables(tables):
         for suffix in FTS_SUFFIXES:
             if name.endswith(suffix) and (db_file, name[:-len(suffix)]) in names:
                 shadows.setdefault((db_file, name[:-len(suffix)]), []).append(copy_table)
-    found = {copy_table for (db_file, name), copy_table in names.items() if re.search(r"(?i)(^|_)fts\d*(_|v\d|$)", name)}
+    found = {copy_table for (_, name), copy_table in names.items() if re.search(r"(?i)(^|_)fts\d*(_|v\d|$)", name)}
     for base, members in shadows.items():
         if len(members) >= 2 or re.search(r"(?i)fts", base[1]):
             found.update(members)
@@ -883,7 +880,7 @@ def valid_rows_condition(domain):
 
 
 def clean_saved(database, agents, skipped_tables):
-    catalog = {row[0]: f"{os.path.basename(row[1])} / {row[2]}"
+    catalog = {row[0]: table_source(row[1], row[2])
                for row in database.execute("SELECT copy_table, db_file, original_table FROM table_catalog")}
     sources = {catalog[table] for table in skipped_tables if table in catalog}
     for agent in agents:
@@ -898,7 +895,7 @@ def clean_saved(database, agents, skipped_tables):
     database.commit()
 
 
-def verify_saved(database, llm, rules, agents, memory=None):
+def verify_saved(database, llm, agents, memory=None):
     memory = memory or AgentMemory("", enabled=False)
     catalog = {row[0]: dict(zip(("copy_table", "app", "original_table", "columns", "kind"), row)) for row in database.execute(
         "SELECT copy_table, app, original_table, columns, kind FROM table_catalog")}
@@ -916,7 +913,7 @@ def verify_saved(database, llm, rules, agents, memory=None):
         names = [field.name for field in domain.output_fields]
         rejected_tables = 0
         for copied_table, db_file, original_table, app in decisions:
-            source = f"{os.path.basename(db_file or '')} / {original_table}"
+            source = table_source(db_file or "", original_table)
             rows = database.execute(f"SELECT time_utc, {', '.join(names)} FROM {domain.table} "
                                     f"WHERE source = ? AND found_by = 'tabela'", (source,)).fetchall()
             if not rows:
@@ -1005,8 +1002,9 @@ def select_shared(llm, agents, rules, tables, workers=1, profiles=None, memory=N
     if len(unknown) < len(groups):
         print(f"  pamięć decyzji: {len(groups) - len(unknown)} z {len(groups)} struktur znanych z innych telefonów")
     groups = unknown
-    batches = token_batches(groups, lambda group: f"{group[0]['app']} / {group[0]['db_file']} / {group[0]['original_table']}: "
-                            f"{group[0]['columns'][:250]}{content(group)}", TRIAGE_BATCH, TRIAGE_TOKENS)
+    batches = split_batches(groups, lambda group: estimate_tokens(
+        f"{group[0]['app']} / {group[0]['db_file']} / {group[0]['original_table']}: {group[0]['columns'][:250]}{content(group)}"),
+        TRIAGE_BATCH, TRIAGE_TOKENS)
     print(f"  katalog: {len(tables)} tabel, {len(groups)} unikalnych struktur, {len(batches)} partii")
     calls = []
     for batch in batches:
@@ -1031,7 +1029,9 @@ def select_shared(llm, agents, rules, tables, workers=1, profiles=None, memory=N
             print(f"  selekcja {number}/{len(batches)}: BŁĄD {answer} – zostają tylko słowa kluczowe")
             answer = {}
         for index, group in enumerate(batch, 1):
-            verdicts = answer.get(f"t{index}") if isinstance(answer.get(f"t{index}"), dict) else {}
+            verdicts = answer.get(f"t{index}")
+            if not isinstance(verdicts, dict):
+                verdicts = {}
             apply_verdicts(group, verdicts)
             if answer:
                 for name in names:
@@ -1047,8 +1047,7 @@ def run_agents(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, endpoint
     unknown = [name for name in names if name not in DOMAINS]
     if unknown:
         raise ValueError(f"nieznani agenci: {', '.join(unknown)}; dostępni: {', '.join(DOMAINS)}")
-    with open(RULES_PATH, encoding="utf-8") as rules_file:
-        rules = rules_file.read().strip()
+    rules = load_rules()
     llm = OllamaJSON(model, endpoint, num_gpu=num_gpu)
     memory = AgentMemory(os.path.basename(os.path.dirname(os.path.abspath(database_path))), enabled=use_memory)
     database = sqlite3.connect(database_path, timeout=30)
@@ -1073,7 +1072,7 @@ def run_agents(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, endpoint
             print("\nWeryfikacja zapisanych tabel")
             started = time.monotonic()
             clean_saved(database, agents, skipped_fts)
-            verify_saved(database, llm, rules, agents, memory)
+            verify_saved(database, llm, agents, memory)
             print(f"  decyzje z pamięci: selekcja {memory.hits['selection']} struktur, analiza {memory.hits['analysis']}, "
                   f"weryfikacja {memory.hits['verification']}")
             timings.append(("weryfikacja", time.monotonic() - started))
@@ -1097,8 +1096,7 @@ def run_agents(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, endpoint
     finally:
         database.commit()
         database.close()
-    print("\nPokrycie względem tabel z adapterów")
-    print_report(coverage(database_path))
+    print_coverage(database_path)
 
 
 def run_artifacts_only(database_path, names=tuple(DOMAINS)):
@@ -1114,9 +1112,7 @@ def run_artifacts_only(database_path, names=tuple(DOMAINS)):
                 agent.prepare_tables()
             database.execute(f"DELETE FROM {domain.table} WHERE found_by = 'artefakt'")
             database.execute("DELETE FROM agent_decisions WHERE domain = ? AND stage = 'artefakt'", (name,))
-            columns = ["time_utc"] + [field.name for field in domain.output_fields]
-            for row in database.execute(f"SELECT {', '.join(columns)} FROM {domain.table}"):
-                agent.seen.add(agent.row_key(row[0], row[1:]))
+            agent.reload_seen()
             print(f"\nAgent: {name} – artefakty z dekoderów plików binarnych")
             agent.process_artifacts()
             database.commit()
@@ -1135,8 +1131,7 @@ def reapply_saved(database, agents):
         database.execute(f"DELETE FROM {domain.table} WHERE found_by = 'tabela'")
         database.execute("DELETE FROM agent_decisions WHERE domain = ? AND stage IN ('tabela', 'weryfikacja') "
                          "AND details LIKE '%\"mapping\": {\"%'", (domain.name,))
-        agent.seen = {agent.row_key(row[0], row[1:]) for row in database.execute(
-            f"SELECT time_utc, {', '.join(field.name for field in domain.output_fields)} FROM {domain.table}")}
+        agent.reload_seen()
         for number, (copied_table, details) in enumerate(rows, 1):
             table = catalog.get(copied_table)
             if table is None:
@@ -1145,7 +1140,7 @@ def reapply_saved(database, agents):
             records = load_records(database, copied_table, table["kind"])
             if not records:
                 continue
-            source = f"{os.path.basename(table['db_file'])} / {table['original_table']}"
+            source = table_source(table["db_file"], table["original_table"])
             answer = {"decision": details.get("model_decision"), "reason": details.get("model_reason"),
                       "category": details.get("category"), "mapping": details["mapping"],
                       "reliability": details.get("reliability") or reliability.get(source) or "średnia",
@@ -1156,8 +1151,7 @@ def reapply_saved(database, agents):
 
 def run_verify_only(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, endpoint=OLLAMA_URL,
                     num_gpu: int | None = OLLAMA_NUM_GPU):
-    with open(RULES_PATH, encoding="utf-8") as rules_file:
-        rules = rules_file.read().strip()
+    rules = load_rules()
     llm = OllamaJSON(model, endpoint, num_gpu=num_gpu)
     database = sqlite3.connect(database_path, timeout=30)
     try:
@@ -1170,12 +1164,11 @@ def run_verify_only(database_path, names=tuple(DOMAINS), model=BIELIK_MODEL, end
         reapply_saved(database, agents)
         print("\nWeryfikacja zapisanych tabel")
         clean_saved(database, agents, fts_tables(catalog))
-        verify_saved(database, llm, rules, agents)
+        verify_saved(database, llm, agents)
     finally:
         database.commit()
         database.close()
-    print("\nPokrycie względem tabel z adapterów")
-    print_report(coverage(database_path))
+    print_coverage(database_path)
 
 
 def gpu_layers(value):
@@ -1204,20 +1197,17 @@ def main():
                         help="równoległe zapytania do modelu; wymaga OLLAMA_NUM_PARALLEL >= workers")
     args = parser.parse_args()
     database_path = find_database(parser, args.db)
-    names = [name.strip() for name in args.agents.split(",") if name.strip()]
+    names = agent_names(args.agents)
     if args.verify_only:
         run_verify_only(database_path, names, args.model, args.ollama, args.num_gpu)
-        print(f"\nWyniki agentów zapisano w {database_path}")
-        return
-    if args.artifacts_only:
+    elif args.artifacts_only:
         run_artifacts_only(database_path, names)
-        print(f"\nWyniki agentów zapisano w {database_path}")
-        return
-    try:
-        run_agents(database_path, names, args.model, args.ollama, args.max_tables,
-                   not args.skip_tables, not args.skip_texts, args.num_gpu, args.workers, not args.no_memory)
-    except ValueError as error:
-        parser.error(str(error))
+    else:
+        try:
+            run_agents(database_path, names, args.model, args.ollama, args.max_tables,
+                       not args.skip_tables, not args.skip_texts, args.num_gpu, args.workers, not args.no_memory)
+        except ValueError as error:
+            parser.error(str(error))
     print(f"\nWyniki agentów zapisano w {database_path}")
 
 
