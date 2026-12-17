@@ -5,6 +5,7 @@ import re
 import requests
 
 from agent_fields import normalized
+from enums import Direction, ThreatKind
 from gui import analysis, people, records, talks
 from gui.store import APP_DIR, app_database
 from ollama_env import token_batches
@@ -13,12 +14,12 @@ from text_keys import system_sender
 QUESTION = re.compile(r"\bgroz[iy]\w*|\bgrozb\w*|zastrasz\w*|szanta\w*|\bneka\w*|obelg\w*|obraza\w*|wyzywa\w*|wulgar\w*|przemoc\w*")
 LEXICON = re.compile(r"\bzabij\w*|\bzajeb\w*|\bpozalujesz|\bdopadne|\bpobije|\bpolamie|\budusz|\bzniszcze ci\w*|\bspale ci\w*|poderzn\w*"
                      r"|\bkill (you|her|him|them)|\bhurt you|\byou.ll regret|\bi.ll destroy you")
-KINDS = {"groźba": "zapowiedź krzywdy: śmierci, pobicia, zniszczenia, zemsty",
-         "nacisk": "zastraszanie, żądanie pod presją, szantaż, uporczywe narzucanie się",
-         "obelga": "wyzwiska lub poniżanie drugiej osoby",
-         "brak": "zwykła wiadomość, także żart, ciekawostka, troska lub opowieść o kimś innym"}
+KINDS = {ThreatKind.THREAT: "zapowiedź krzywdy: śmierci, pobicia, zniszczenia, zemsty",
+         ThreatKind.PRESSURE: "zastraszanie, żądanie pod presją, szantaż, uporczywe narzucanie się",
+         ThreatKind.INSULT: "wyzwiska lub poniżanie drugiej osoby",
+         ThreatKind.NONE: "zwykła wiadomość, także żart, ciekawostka, troska lub opowieść o kimś innym"}
 DEFINITIONS = "\n".join(f"- {kind}: {meaning}" for kind, meaning in KINDS.items())
-TITLES = {"groźba": "GROŹBY", "nacisk": "NACISK I ZASTRASZANIE", "obelga": "OBELGI"}
+TITLES = {ThreatKind.THREAT: "GROŹBY", ThreatKind.PRESSURE: "NACISK I ZASTRASZANIE", ThreatKind.INSULT: "OBELGI"}
 CACHE_PATH, VERSION, BATCH_ITEMS, BATCH_TOKENS = os.path.join(APP_DIR, "assessments.db"), "2", 20, 2200
 CONTEXT_MESSAGES = 3
 
@@ -43,7 +44,7 @@ def rated_texts(tools):
     for record in talks.load(tools, "messages"):
         if not record["body"]:
             continue
-        if record["direction"] == "received" and "@lid" not in str(record["contact"]) and system_sender(record["contact"]):
+        if record["direction"] == Direction.RECEIVED and "@lid" not in str(record["contact"]) and system_sender(record["contact"]):
             skipped += 1
             continue
         found.append(record)
@@ -120,7 +121,7 @@ def second_look(flagged, everything, kinds, ask_model, emit):
             except (requests.RequestException, ValueError, KeyError):
                 continue
             quote = normalized(answer.get("cytat"))
-            kind = answer.get("kategoria") if quote and quote in normalized(item["body"]) else "brak"
+            kind = answer.get("kategoria") if quote and quote in normalized(item["body"]) else ThreatKind.NONE
             checked[key] = kind
             remember({key: kind})
         kinds[text_hash(item)] = checked[key]
@@ -156,8 +157,8 @@ def answer(question, tools, ask_model, emit):
         kind = kinds.get(text_hash(item))
         unrated += kind is None
         by_word = bool(LEXICON.search(analysis.strip_pl(item["body"])))
-        if by_word and kind != "groźba":
-            groups["groźba"].append(talks.line(item, tools) + " [wskazane przez słownik; ocena Bielika: " + (kind or "brak oceny") + "]")
+        if by_word and kind != ThreatKind.THREAT:
+            groups[ThreatKind.THREAT].append(talks.line(item, tools) + " [wskazane przez słownik; ocena Bielika: " + (kind or "brak oceny") + "]")
         elif kind in groups:
             groups[kind].append(talks.line(item, tools) + (" [wskazane też przez słownik]" if by_word else ""))
     scope = "".join(f", {'autor' if role(person, question) == 'sender' else 'odbiorca'}: {person['name']}" for person in persons)
@@ -166,7 +167,7 @@ def answer(question, tools, ask_model, emit):
              f"Wskazane do sprawdzenia: {total} (Bielik wstępnie wskazał {len(flagged)}, resztę odrzucił przy drugiej ocenie)."]
     parts += [f"{TITLES[kind]} ({len(lines)})\n" + ("\n".join(lines) or "- nie wskazano") for kind, lines in groups.items()]
     rejected = [talks.line(item, tools) for item in sorted(flagged, key=lambda record: record["time_utc"] or "")
-                if kinds.get(text_hash(item)) == "brak" and not LEXICON.search(analysis.strip_pl(item["body"]))]
+                if kinds.get(text_hash(item)) == ThreatKind.NONE and not LEXICON.search(analysis.strip_pl(item["body"]))]
     if rejected:
         parts.append(f"ODRZUCONE PRZY DRUGIEJ OCENIE ({len(rejected)}) – przejrzyj, jeśli ważny jest kontekst\n" + "\n".join(rejected))
     if unrated:

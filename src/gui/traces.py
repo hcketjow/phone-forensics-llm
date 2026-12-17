@@ -1,6 +1,7 @@
 import re
 
 from contact_names import number_key
+from enums import Direction
 from gui import analysis, records, talks
 
 CLIPBOARD = re.compile(r"\bschowk\w*|\bschowek|\bskopiowa\w*|\bkopiowa\w*")
@@ -14,7 +15,7 @@ CHANGES_NOTE = "Usunąć lub edytować wiadomość mógł jej autor; treści spr
 
 
 def author(row, phone, tools):
-    return tools.owner_name(phone["name"]) if row["kierunek"] == "sent" else row["nazwa_kontaktu"] or row["kontakt"] or "nieznany"
+    return tools.owner_name(phone["name"]) if row["kierunek"] == Direction.SENT else row["nazwa_kontaktu"] or row["kontakt"] or "nieznany"
 
 
 def clipboard_line(row, phone, tools):
@@ -73,7 +74,7 @@ def answer(question, tools):
                 continue
             if persons and domain in ("zmiany", "reakcje"):
                 keys = set().union(*(person["keys"] for person in persons[:1]))
-                rows = [row for row in rows if (owned if row["kierunek"] == "sent" else {number_key(row["kontakt"])}) & keys]
+                rows = [row for row in rows if (owned if row["kierunek"] == Direction.SENT else {number_key(row["kontakt"])}) & keys]
             entries += [(row["time_utc"], line(row, phone, tools), phone["name"]) for row in rows]
         lines = merged(entries) if domain in ("zmiany", "reakcje") else [text for _, text, _ in sorted(entries, key=lambda entry: entry[0] or "")]
         parts.append(f"{title}{tools.timeframe.describe()}: {len(lines)}\n" + "\n".join(f"- {text}" for text in lines[:MAX_LINES])

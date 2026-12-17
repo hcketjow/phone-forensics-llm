@@ -17,7 +17,7 @@ from agent_memory import AgentMemory
 from config import BIELIK_MODEL, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, OLLAMA_URL, OLLAMA_WORKERS, PROJECT_DIR
 from content_profile import describe, forced_domains, profile_catalog
 from databases import FTS_SUFFIXES, copied_records, find_database, table_columns, table_exists, table_source
-from enums import FoundBy, Reliability, Stage
+from enums import Decision, FoundBy, LocationTier, Reliability, Stage, TableKind, Verdict
 from geo import device_zone, locality_names, plausible_point
 from ollama_env import as_messages, estimate_tokens, gpu_option, request_ctx, split_batches, token_batches, was_truncated
 from text_keys import system_sender
@@ -47,8 +47,8 @@ TEXT_SOURCES = (
 )
 
 
-ARTIFACT_RELIABILITY = {"fizyczna": Reliability.HIGH, "aktywność użytkownika": Reliability.MEDIUM,
-                        "cache / sugestia": Reliability.LOW}
+ARTIFACT_RELIABILITY = {LocationTier.PHYSICAL: Reliability.HIGH, LocationTier.USER_ACTIVITY: Reliability.MEDIUM,
+                        LocationTier.CACHE: Reliability.LOW}
 BLIND_DECODERS = ("GPS HAL",)
 SKIPPED_ARTIFACT_SOURCES = ("place cache",)
 ARTIFACT_MODEL = "dekoder (bez modelu)"
@@ -82,7 +82,7 @@ def agent_names(text):
 
 
 def available_columns(table, records):
-    if table["kind"].startswith("key-value"):
+    if table["kind"] == TableKind.KEY_VALUE:
         return set(records[0][1])
     return {column.strip() for column in table["columns"].split(",")}
 
@@ -360,7 +360,7 @@ class DomainAgent:
         mapping = {field.name: {"type": "string"} for field in self.domain.fields}
         return {"type": "object", "required": ["decision", "reason", "category", "reliability", "mapping"],
                 "properties": {
-                    "decision": {"type": "string", "enum": ["zapisz", "szum"]},
+                    "decision": {"type": "string", "enum": list(Verdict)},
                     "reason": {"type": "string", "maxLength": 200},
                     "category": {"type": "string", "maxLength": 60},
                     "reliability": {"type": "string", "enum": RELIABILITY},
@@ -416,16 +416,16 @@ class DomainAgent:
                    **({"second_opinion": True} if answer.get("second_opinion") else {}),
                    **({"from_memory": answer["from_memory"]} if answer.get("from_memory") else {}),
                    **({"dropped_columns": dropped} if dropped else {})}
-        model_keeps = answer.get("decision") == "zapisz"
+        model_keeps = answer.get("decision") == Verdict.KEEP
         noise_label = NOISE_CATEGORY.search(f"{answer.get('category') or ''} {answer.get('reason') or ''}")
         if model_keeps and noise_label:
             model_keeps = False
             details["noise_category"] = noise_label.group(0)
-            answer = {**answer, "decision": "szum",
+            answer = {**answer, "decision": Verdict.NOISE,
                       "reason": f"model opisał dane jako „{answer.get('category')}” – to szum ({answer.get('reason')})"}
         if not answer["mapping"]:
             reason = answer.get("reason") or "brak kolumn z danymi dziedziny"
-            self.decide(Stage.TABLE, table["copy_table"], table["app"], "szum", reason, details)
+            self.decide(Stage.TABLE, table["copy_table"], table["app"], Decision.NOISE, reason, details)
             print(f"  {position} {self.domain.name} – {label}: szum – {reason}")
             return
         reliability = answer["reliability"] if model_keeps else Reliability.LOW
@@ -457,9 +457,9 @@ class DomainAgent:
         if system_rows:
             details["system_senders"] = system_rows
         if saved:
-            decision = "zapisano" if model_keeps else "zapisano mimo oceny modelu (niska)"
+            decision = Decision.SAVED if model_keeps else Decision.SAVED_DESPITE_MODEL
         else:
-            decision = "szum (walidacja)" if model_keeps else "szum"
+            decision = Decision.NOISE_VALIDATION if model_keeps else Decision.NOISE
         summary = reason if saved else (answer.get("reason") if not model_keeps
                                         else "żaden rekord nie przeszedł walidacji wartości")
         self.decide(Stage.TABLE, table["copy_table"], table["app"], decision, summary, details, saved, rejected)
@@ -497,7 +497,7 @@ class DomainAgent:
         zone = device_zone(self.database)
         blind = [any(decoder in (row[5] or "") for decoder in BLIND_DECODERS) for row in rows]
         evidence = [(row[1], row[2]) for row, is_blind in zip(rows, blind)
-                    if not is_blind and row[6] in ("fizyczna", "aktywność użytkownika")]
+                    if not is_blind and row[6] in (LocationTier.PHYSICAL, LocationTier.USER_ACTIVITY)]
         names = locality_names([(row[1], row[2]) for row in rows])
         if names is None:
             print("  brak pakietu reverse_geocoder – pozycje bez nazwy miejscowości "
@@ -509,7 +509,7 @@ class DomainAgent:
             if any(skipped in source for skipped in SKIPPED_ARTIFACT_SOURCES):
                 skipped_cache += 1
                 continue
-            if reliability == "szum dekodera":
+            if reliability == LocationTier.DECODER_NOISE:
                 rejected.append({"artifact": artifact, "lat": round(raw_latitude, 5), "lon": round(raw_longitude, 5),
                                  "why": "oznaczone przez ekstrakcję jako szum dekodera"})
                 continue
@@ -532,7 +532,7 @@ class DomainAgent:
             if self.save(row, time_utc, source[:60], ARTIFACT_RELIABILITY.get(reliability, Reliability.LOW), reason,
                          None, FoundBy.ARTIFACT, app, "locations", artifact, model=ARTIFACT_MODEL):
                 saved += 1
-        self.decide(Stage.ARTIFACT, "locations", None, "zapisano" if saved else "brak pozycji",
+        self.decide(Stage.ARTIFACT, "locations", None, Decision.SAVED if saved else Decision.NO_POSITIONS,
                     f"pozycje z dekoderów plików binarnych; pominięte miejsca tylko wyświetlone w Mapach: "
                     f"{skipped_cache}; odrzucone trafienia dekoderów: {len(rejected)}",
                     {"device_zone": zone, "rejected": rejected}, saved, skipped_cache + len(rejected),
@@ -555,7 +555,7 @@ class DomainAgent:
         role_list = "\n".join(f"- {role}" for role in roles)
         batches = split_batches(self.text_items(), lambda item: len(item["text"]), TEXT_BATCH_ITEMS, TEXT_BATCH_CHARS)
         if self.skipped_senders:
-            self.decide(Stage.TEXT, "nadawcy systemowi", None, "pominięte",
+            self.decide(Stage.TEXT, "nadawcy systemowi", None, Decision.SKIPPED_SENDERS,
                         "wiadomości od nadawców bez numeru (operator, alerty, reklamy) nie trafiają do modelu",
                         self.skipped_senders, 0, sum(self.skipped_senders.values()))
             print(f"  pominięto wiadomości od nadawców systemowych: {self.skipped_senders}")
@@ -574,7 +574,7 @@ class DomainAgent:
         answers = parallel_ask(self.llm, [(self.system, prompt, schema) for prompt in prompts], self.workers)
         for number, (batch, answer) in enumerate(zip(batches, answers), 1):
             if isinstance(answer, RuntimeError):
-                self.decide(Stage.TEXT, f"partia {number}", None, "błąd", str(answer))
+                self.decide(Stage.TEXT, f"partia {number}", None, Decision.ERROR, str(answer))
                 print(f"  teksty, partia {number}/{len(batches)}: BŁĄD {answer}")
                 continue
             mentions = answer.get("mentions", [])
@@ -628,7 +628,7 @@ class DomainAgent:
                         saved += 1
                         continue
                 rejected.append({"value": value, "role": role, "quote": quote, "why": why})
-            self.decide(Stage.TEXT, f"partia {number}", None, "zapisano" if saved else "brak wzmianek",
+            self.decide(Stage.TEXT, f"partia {number}", None, Decision.SAVED if saved else Decision.NO_MENTIONS,
                         f"{len(batch)} tekstów", {"artifacts": [entry["artifact"] for entry in batch],
                                                   "rejected": rejected}, saved, len(rejected))
             self.database.commit()
@@ -670,7 +670,7 @@ def joint_system(rules, agents):
 
 
 def inspect_joint(llm, rules, agents, table, records, profile=None):
-    key_value = table["kind"].startswith("key-value")
+    key_value = table["kind"] == TableKind.KEY_VALUE
     priority = sorted({index for rows in (profile or {}).get("rows", {}).values() for index in rows})
     content = describe(profile)
     keywords = tuple(keyword for agent in agents for keyword in agent.domain.keywords)
@@ -725,7 +725,7 @@ def process_candidates(database, llm, rules, agents, candidates, max_tables=None
         records = copied_records(database, table["copy_table"], table["kind"])
         if not records:
             for name in domains:
-                by_name[name].decide(Stage.TABLE, table["copy_table"], table["app"], "pusta",
+                by_name[name].decide(Stage.TABLE, table["copy_table"], table["app"], Decision.EMPTY,
                                      "brak rekordów do analizy")
             continue
         active = []
@@ -735,7 +735,7 @@ def process_candidates(database, llm, rules, agents, candidates, max_tables=None
                 active.append(agent)
             else:
                 skipped += 1
-                agent.decide(Stage.TABLE, table["copy_table"], table["app"], "szum (puste wartości)",
+                agent.decide(Stage.TABLE, table["copy_table"], table["app"], Decision.NOISE_EMPTY,
                              "wszystkie wartości w kolumnach dziedziny są puste, zerowe lub zastępcze – "
                              "tabela odrzucona bez pytania modelu",
                              {"selected_by": domains[name], "columns": agent.domain_columns(list(records[0][1]))},
@@ -781,7 +781,7 @@ def process_candidates(database, llm, rules, agents, candidates, max_tables=None
             answers = futures[signature].result()
             if isinstance(answers, RuntimeError):
                 for agent in active:
-                    agent.decide(Stage.TABLE, table["copy_table"], table["app"], "błąd", str(answers))
+                    agent.decide(Stage.TABLE, table["copy_table"], table["app"], Decision.ERROR, str(answers))
                 print(f"  {position} {table['app'] or 'system'} / {table['original_table']}: BŁĄD {answers}")
                 continue
             records = copied_records(database, table["copy_table"], table["kind"])
@@ -811,7 +811,7 @@ def skip_fts(agents, tables):
     for table in tables:
         if table["copy_table"] in skipped:
             for agent in agents:
-                agent.decide(Stage.SELECTION, table["copy_table"], table["app"], "pominięta",
+                agent.decide(Stage.SELECTION, table["copy_table"], table["app"], Decision.SKIPPED,
                              "indeks pełnotekstowy – kopia danych z innej tabeli tej samej bazy")
     print(f"  pominięto {len(skipped)} tabel indeksów pełnotekstowych (kopie innych tabel)")
     return [table for table in tables if table["copy_table"] not in skipped], skipped
@@ -878,22 +878,22 @@ def verify_saved(database, llm, agents, memory=None):
                 try:
                     answer = llm.ask(agent.system, prompt, schema)
                 except RuntimeError as error:
-                    agent.decide(Stage.VERIFICATION, copied_table, app, "błąd", str(error))
+                    agent.decide(Stage.VERIFICATION, copied_table, app, Decision.ERROR, str(error))
                     continue
                 memory.remember_verification(table, domain.name, answer.get("kind"), answer.get("opis"))
             if answer.get("kind") == domain.verify_label:
-                agent.decide(Stage.VERIFICATION, copied_table, app, "potwierdzona", answer.get("opis"), saved=len(rows))
+                agent.decide(Stage.VERIFICATION, copied_table, app, Decision.CONFIRMED, answer.get("opis"), saved=len(rows))
                 continue
             if domain.name == "lokalizacje" and len(rows) < DICTIONARY_MIN_ROWS:
                 database.execute(f"UPDATE {domain.table} SET reliability = ?, reason = COALESCE(reason, '') || ? "
                                  "WHERE source = ? AND found_by = ?",
                                  (Reliability.LOW, f" | weryfikacja: {answer.get('kind')} – obecność użytkownika niepotwierdzona",
                                   source, FoundBy.TABLE))
-                agent.decide(Stage.VERIFICATION, copied_table, app, "zachowana (niska)",
+                agent.decide(Stage.VERIFICATION, copied_table, app, Decision.KEPT_LOW,
                              f"{answer.get('kind')}: {answer.get('opis')}", saved=len(rows))
                 continue
             database.execute(f"DELETE FROM {domain.table} WHERE source = ? AND found_by = ?", (source, FoundBy.TABLE))
-            agent.decide(Stage.VERIFICATION, copied_table, app, "szum (weryfikacja)", f"{answer.get('kind')}: {answer.get('opis')}",
+            agent.decide(Stage.VERIFICATION, copied_table, app, Decision.NOISE_VERIFICATION, f"{answer.get('kind')}: {answer.get('opis')}",
                          rejected=len(rows))
             rejected_tables += 1
             print(f"  weryfikacja {domain.name} – {app or 'system'} / {original_table}: {answer.get('kind')} "
@@ -932,7 +932,7 @@ def select_shared(llm, agents, rules, tables, workers=1, profiles=None, memory=N
                 elif name in forced:
                     chosen[name][table["copy_table"]] = (table, forced[name])
                 else:
-                    agent.decide(Stage.SELECTION, table["copy_table"], table["app"], "pominięta",
+                    agent.decide(Stage.SELECTION, table["copy_table"], table["app"], Decision.SKIPPED,
                                  "ani model, ani słowa kluczowe, ani treść nie wskazały związku z dziedziną"
                                  + (f" (decyzja z pamięci: {verdicts['source']})" if verdicts.get("source") else ""))
 

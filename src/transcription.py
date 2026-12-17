@@ -26,9 +26,10 @@ def decode_audio_array(audio_path, sample_rate=16000):
 
 
 class Transcriber:
+    model: WhisperModel
+
     def __init__(self, database_path):
         self.database_path = database_path
-        self.model = None
 
     def load_model(self):
         device, compute = ("cuda", "float16") if torch.cuda.is_available() else ("cpu", "int8")

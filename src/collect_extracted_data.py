@@ -20,6 +20,7 @@ from adapters import ADAPTERS, APP_NAMES, FINAL_ADAPTERS, MESSENGERS, OptionalTa
 from config import RESULTS_DIR
 from contact_names import assign_contact_names
 from databases import FTS_SUFFIXES, new_run_directory, table_source
+from enums import LocationTier, TableKind
 from file_artifacts import (
     TOKEN, cluster_times, image_gps, ims_log_events, maps_cache_points, maps_route_points,
     maps_storage_points, mtk_last_fix, service_start_times, video_gps,
@@ -56,10 +57,10 @@ VOICE_EXTENSIONS = (".opus", ".m4a", ".aac", ".amr", ".ogg", ".mp3", ".wav", ".3
 USER_STORAGE = ("/media/0/", "/emulated/0/", "/sdcard/")
 NOT_USER = ("/Android/data/", "/Android/obb/", "/Music/Samsung/", "/hidden/")
 LOCATION_RELIABILITY = (
-    ("szum dekodera", ("fałszywe trafienie dekodera",)),
-    ("fizyczna", ("Photo EXIF", "Video GPS", "media GPS", "GPS HAL", "device position")),
-    ("aktywność użytkownika", ("search history",)),
-    ("cache / sugestia", ("passive assist", "place cache", "route", "Maps – cache", "cache ")),
+    (LocationTier.DECODER_NOISE, ("fałszywe trafienie dekodera",)),
+    (LocationTier.PHYSICAL, ("Photo EXIF", "Video GPS", "media GPS", "GPS HAL", "device position")),
+    (LocationTier.USER_ACTIVITY, ("search history",)),
+    (LocationTier.CACHE, ("passive assist", "place cache", "route", "Maps – cache", "cache ")),
 )
 MAPS_PACKAGE = "com.google.android.apps.maps"
 MAPS_CACHE_MAX_BYTES = 64 * 1024 * 1024
@@ -232,12 +233,12 @@ class Collector:
 def table_kind(name, columns, time_column):
     lower = {column.lower() for column in columns}
     if "fts" in name.lower() and name.lower().endswith(FTS_SUFFIXES):
-        return "full-text index (FTS) – copy of text from another table, may contain deleted data"
+        return TableKind.FULL_TEXT
     if len(lower) <= 3 and ({"key", "value"} <= lower or {"name", "value"} <= lower or {"key", "val"} <= lower):
-        return "key-value (settings, metadata)"
+        return TableKind.KEY_VALUE
     if time_column:
-        return "timestamped events"
-    return "data without timestamps"
+        return TableKind.TIMESTAMPED
+    return TableKind.UNTIMESTAMPED
 
 
 def strings_in_bytes(data, minimum=6, limit=10):
@@ -275,7 +276,7 @@ def find_column(columns, patterns):
 
 def location_reliability(source, time_column):
     if time_column == "WhatsApp message time":
-        return "aktywność użytkownika"
+        return LocationTier.USER_ACTIVITY
     text = source or ""
     for tier, needles in LOCATION_RELIABILITY:
         if any(needle in text for needle in needles):
@@ -489,14 +490,14 @@ class Merger:
         for copy, app, db_file, original, records, kind, time_col, used_in in self.database.execute(
                 "SELECT copy_table, app, db_file, original_table, records, kind, time_column, used_in "
                 "FROM table_catalog").fetchall():
-            if kind.startswith("full-text") and not original.lower().endswith("_content"):
+            if kind == TableKind.FULL_TEXT and not original.lower().endswith("_content"):
                 skipped += records
                 continue
             source, columns = table_source(db_file, original), self.columns(copy)
             key = next((column for column in columns if column.lower() in ("key", "name")), None)
             for record_id, *values in self.rows(copy):
                 record, artifact = dict(zip(columns, values)), f"{copy}:{record_id}"
-                if kind.startswith("key-value"):
+                if kind == TableKind.KEY_VALUE:
                     rest = {column_name: to_json_value(value) for column_name, value in record.items() if column_name != key}
                     value = next(iter(rest.values())) if len(rest) == 1 else rest
                     if isinstance(value, dict):
@@ -778,7 +779,7 @@ class Merger:
         reference = zone_reference(str(zone)) if zone is not timezone.utc else None
         evidence = [(latitude, longitude) for latitude, longitude, source in self.database.execute(
             "SELECT latitude, longitude, source FROM locations WHERE latitude IS NOT NULL")
-            if location_reliability(source, None) in ("fizyczna", "aktywność użytkownika")]
+            if location_reliability(source, None) in (LocationTier.PHYSICAL, LocationTier.USER_ACTIVITY)]
         kept, rejected = 0, []
         for (path,) in self.database.execute(
                 "SELECT path FROM files WHERE path LIKE '%/vendor/gps/mtkgps.dat'").fetchall():
@@ -888,7 +889,7 @@ class Merger:
             "SELECT rowid, latitude, longitude FROM locations WHERE latitude IS NOT NULL").fetchall()
         if not coords:
             return
-        names = geo.locality_names([(latitude, longitude) for _, latitude, longitude in coords])
+        names = geo.locality_names([(latitude, longitude) for _, latitude, longitude in coords]) or []
         updates = [(name, record_id) for (record_id, _, _), name in zip(coords, names)]
         self.database.executemany("UPDATE locations SET locality = ? WHERE rowid = ?", updates)
         print(f"  {'locality (offline reverse geocoding)':45} {len(updates)}")

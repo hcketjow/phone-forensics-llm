@@ -1,18 +1,19 @@
 import json
 import re
 
+from enums import LocationTier, PlaceCategory
 from geo import haversine_km
 from gui import analysis, records
-from gui.records import BUFFER, DEVICE, OWN_POSITION, ROUTE, SEARCHED, SUGGESTED, UNTIMED
+from gui.records import OWN_POSITION
 
 QUESTION = re.compile(r"gdzie (?:\w+ ){0,5}?(?:byl|przebyw|znajdow|spotkal)|\blokalizac\w*|\bpozycj[aeio]\w*|\bprzebywa\w*|czy (?:\w+ ){1,4}?byl[aoiy]?\w* (?:w|na|we|przy)\b"
                       r"|(?:w|na) (?:tym samym|jednym) miejsc|\bgdzie (?:\w+ ){0,3}telefon")
-TITLES = {DEVICE: "POZYCJE URZĄDZENIA (odczyt położenia telefonu o podanej godzinie)",
-          BUFFER: "PRAWDOPODOBNE POZYCJE URZĄDZENIA (z bufora Map; godzina to czas zapisu pliku, nie odczytu)",
-          UNTIMED: "POZYCJE URZĄDZENIA BEZ CZASU (telefon tam był, nie wiadomo kiedy)",
-          SEARCHED: "MIEJSCA WYSZUKANE W MAPACH (to nie dowód obecności)", ROUTE: "CELE TRAS (zaplanowane, to nie dowód obecności)"}
-SHORT = {DEVICE: "Pozycja urządzenia", BUFFER: "Prawdopodobna pozycja urządzenia (bufor Map)", UNTIMED: "Pozycja urządzenia bez czasu",
-         SEARCHED: "Wyszukane w Mapach (nie dowód obecności)", ROUTE: "Cel trasy (nie dowód obecności)"}
+TITLES = {PlaceCategory.DEVICE: "POZYCJE URZĄDZENIA (odczyt położenia telefonu o podanej godzinie)",
+          PlaceCategory.BUFFER: "PRAWDOPODOBNE POZYCJE URZĄDZENIA (z bufora Map; godzina to czas zapisu pliku, nie odczytu)",
+          PlaceCategory.UNTIMED: "POZYCJE URZĄDZENIA BEZ CZASU (telefon tam był, nie wiadomo kiedy)",
+          PlaceCategory.SEARCHED: "MIEJSCA WYSZUKANE W MAPACH (to nie dowód obecności)", PlaceCategory.ROUTE: "CELE TRAS (zaplanowane, to nie dowód obecności)"}
+SHORT = {PlaceCategory.DEVICE: "Pozycja urządzenia", PlaceCategory.BUFFER: "Prawdopodobna pozycja urządzenia (bufor Map)", PlaceCategory.UNTIMED: "Pozycja urządzenia bez czasu",
+         PlaceCategory.SEARCHED: "Wyszukane w Mapach (nie dowód obecności)", PlaceCategory.ROUTE: "Cel trasy (nie dowód obecności)"}
 NEAR_NAME_KM, TOGETHER_KM, TOGETHER_MIN, MAX_LINES = 0.1, 0.3, 60, 40
 
 
@@ -24,14 +25,14 @@ def load(phone):
     rows = [{"time_utc": row["time_utc"], "latitude": row["latitude"], "longitude": row["longitude"], "place": row["nazwa"] if row["nazwa"] != row["miejscowosc"] else None, "locality": row["miejscowosc"],
              "source": row["zrodlo"], "reliability": row["wiarygodnosc"], "category": records.place_category(row)}
             for row in records.read(phone["db_path"], "miejsca", "latitude IS NOT NULL AND metoda NOT IN ('agent', 'agent (tekst)')")
-            if row["wiarygodnosc"] != "szum dekodera"]
+            if row["wiarygodnosc"] != LocationTier.DECODER_NOISE]
     mentions = [{"time_utc": row["time_utc"], "place": row["nazwa"], "address": row["adres"], "source": row["zrodlo"], "quote": quote(row)}
                 for row in records.read(phone["db_path"], "miejsca", "metoda IN ('agent', 'agent (tekst)') AND (nazwa IS NOT NULL OR adres IS NOT NULL)")]
     for row in rows:
         row["phone"] = phone["name"]
-    named = [row for row in rows if row["category"] in (SEARCHED, ROUTE) and row["place"] and analysis.strip_pl(row["place"]) not in OWN_POSITION]
+    named = [row for row in rows if row["category"] in (PlaceCategory.SEARCHED, PlaceCategory.ROUTE) and row["place"] and analysis.strip_pl(row["place"]) not in OWN_POSITION]
     for row in rows:
-        if row["category"] in (DEVICE, UNTIMED, BUFFER):
+        if row["category"] in (PlaceCategory.DEVICE, PlaceCategory.UNTIMED, PlaceCategory.BUFFER):
             near = min(((haversine_km(row["latitude"], row["longitude"], other["latitude"], other["longitude"]), other["place"]) for other in named),
                        default=(None, None), key=lambda entry: entry[0])
             row["near"] = f"{near[1]} – {near[0] * 1000:.0f} m stąd" if near[0] is not None and near[0] <= NEAR_NAME_KM else None
@@ -67,7 +68,7 @@ def together(rows_by_phone, tools):
                     if distance <= TOGETHER_KM and minutes <= TOGETHER_MIN:
                         pairs.append((minutes, distance, row_a, row_b))
             for minutes, distance, row_a, row_b in sorted(pairs, key=lambda pair: pair[:2])[:3]:
-                weak = " (co najmniej jedna pozycja z bufora Map)" if BUFFER in (row_a["category"], row_b["category"]) else ""
+                weak = " (co najmniej jedna pozycja z bufora Map)" if PlaceCategory.BUFFER in (row_a["category"], row_b["category"]) else ""
                 lines.append(f"- {first} {tools.timeframe.text(row_a['time_utc'])} i {second} {tools.timeframe.text(row_b['time_utc'])}: "
                              f"{distance * 1000:.0f} m od siebie, {minutes:.0f} min różnicy{weak}")
     return lines
@@ -91,17 +92,17 @@ def answer(question, tools):
     for phone in phones:
         rows, mentions = load(phone)
         chosen = distinct([row for row in rows if (frame.contains(row["time_utc"]) if row["time_utc"] else not limited)])
-        positions[phone["name"]] = [row for row in chosen if row["category"] in (DEVICE, BUFFER) and row["time_utc"]]
+        positions[phone["name"]] = [row for row in chosen if row["category"] in (PlaceCategory.DEVICE, PlaceCategory.BUFFER) and row["time_utc"]]
         parts.append(f"=== {phone['name']} – {tools.owner_name(phone['name'])}")
         for kind, title in TITLES.items():
             lines = [line(row, tools) for row in chosen if row["category"] == kind]
-            if lines or kind == DEVICE:
+            if lines or kind == PlaceCategory.DEVICE:
                 more = f"\n- … i {len(lines) - MAX_LINES} kolejnych" if len(lines) > MAX_LINES else ""
                 parts.append(f"{title}: {len(lines)}\n" + ("\n".join(lines[:MAX_LINES]) + more if lines else "- brak odczytu w tym zakresie"))
-        untimed = sum(1 for row in distinct(rows) if row["category"] == UNTIMED)
+        untimed = sum(1 for row in distinct(rows) if row["category"] == PlaceCategory.UNTIMED)
         if limited and untimed:
             parts.append(f"Ponadto {untimed} pozycji urządzenia bez czasu – nie wiadomo, czy z tego okresu.")
-        suggested = sum(1 for row in chosen if row["category"] == SUGGESTED)
+        suggested = sum(1 for row in chosen if row["category"] == PlaceCategory.SUGGESTED)
         if suggested:
             parts.append(f"Pominięto {suggested} miejsc podpowiedzianych lub wyświetlonych przez Mapy.")
         texts = [entry for entry in mentions if frame.contains(entry["time_utc"]) and (entry["time_utc"] or not limited)]

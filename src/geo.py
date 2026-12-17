@@ -87,7 +87,7 @@ def plausible_point(latitude, longitude, reference, evidence):
     near = any(haversine_km(latitude, longitude, e_lat, e_lon) <= EVIDENCE_RADIUS_KM for e_lat, e_lon in evidence)
     if home or near:
         reasons = []
-        if home:
+        if home and reference:
             reasons.append(f"w kraju urządzenia ({reference['country']}, strefa {reference['zone']})")
         if near:
             reasons.append(f"do {EVIDENCE_RADIUS_KM} km od innej pozycji z telefonu")

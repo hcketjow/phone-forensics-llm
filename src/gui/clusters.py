@@ -5,6 +5,7 @@ import numpy
 from sklearn.cluster import DBSCAN
 
 from contact_names import number_key
+from enums import Direction
 from geo import haversine_km
 from gui import analysis, owners, records, tabs
 from gui.timeframe import phone_frame
@@ -110,12 +111,12 @@ def direct_links(phones):
                            for position, other_moment, other_direction, other_contact in by_text.get(text, [])
                            if position not in used and moment is not None and other_moment is not None
                            and abs(moment - other_moment) <= DIRECT_WINDOW_S
-                           and {direction, other_direction} == {"sent", "received"}]
+                           and {direction, other_direction} == {Direction.SENT, Direction.RECEIVED}]
                 if not options:
                     continue
                 _, position, other_contact = min(options, key=lambda option: option[:2])
                 used.add(position)
-                matches.append({"time": frame.text(time_utc), "text": str(body)[:120], "from": phone_a["name"] if direction == "sent" else phone_b["name"]})
+                matches.append({"time": frame.text(time_utc), "text": str(body)[:120], "from": phone_a["name"] if direction == Direction.SENT else phone_b["name"]})
                 for counter, value, phone in ((numbers_a, contact, phone_a), (numbers_b, other_contact, phone_b)):
                     key = number_key(value, lids[phone["id"]])
                     if key:

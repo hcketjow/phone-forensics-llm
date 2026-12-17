@@ -64,9 +64,9 @@ def case_or_404(case_id):
 class Handler(BaseHTTPRequestHandler):
     server_version = "PhoneForensics/1.0"
 
-    def log_message(self, message_format, *args):
+    def log_message(self, format, *args):
         if args and str(args[1]).startswith(("4", "5")):
-            super().log_message(message_format, *args)
+            super().log_message(format, *args)
 
     def send_json(self, data, status=200):
         body = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")

@@ -1,6 +1,7 @@
 import re
 
 from contact_names import number_key
+from enums import AccountKind
 from gui import analysis, records
 
 PERSONAL_ACCOUNT = re.compile(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}")
@@ -15,11 +16,11 @@ def owner_facts(phone):
     facts = {"phone": phone["name"], "accounts": [], "numbers": {}, "profile_name": None}
     for row in records.read(phone["db_path"], "konta"):
         value = str(row["login"] or "").strip()
-        if row["rodzaj"] == records.OWN_NUMBER:
+        if row["rodzaj"] == AccountKind.OWN_NUMBER:
             key = number_key(value)
             if key:
                 facts["numbers"].setdefault(key, []).append(f"{row['usluga']} ({row['zrodlo']})")
-        elif row["rodzaj"] == records.OWN_PROFILE:
+        elif row["rodzaj"] == AccountKind.OWN_PROFILE:
             facts["profile_name"] = facts["profile_name"] or (value, row["zrodlo"])
         elif row["rodzaj"] != "zapisany login" and PERSONAL_ACCOUNT.fullmatch(value) and (value, row["usluga"]) not in facts["accounts"]:
             facts["accounts"].append((value, row["usluga"]))

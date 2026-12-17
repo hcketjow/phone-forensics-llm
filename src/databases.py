@@ -1,9 +1,11 @@
+import argparse
 import glob
 import json
 import os
 from datetime import datetime
 
 from config import RESULTS_DIR
+from enums import TableKind
 
 FTS_SUFFIXES = ("_content", "_segments", "_segdir", "_docsize", "_stat", "_data", "_idx", "_config")
 
@@ -19,7 +21,7 @@ def new_run_directory(results, name):
     return run_directory, os.path.join(run_directory, "data.db")
 
 
-def find_database(parser, path: str | None) -> str:
+def find_database(parser: argparse.ArgumentParser, path: str | None) -> str:
     database_path = path or newest_db()
     if not database_path or not os.path.isfile(database_path):
         parser.error(f"nie znaleziono bazy data.db: {database_path or 'brak wyników w data/results'} "
@@ -77,7 +79,7 @@ def json_records(database, table, copy_table, limit=None):
 
 
 def copied_records(database, copy_table, kind, limit=None):
-    if kind.startswith("key-value"):
+    if kind == TableKind.KEY_VALUE:
         merged = {}
         for key, value in database.execute("SELECT key, value FROM settings WHERE artifact >= ? AND artifact < ?",
                                            artifact_range(copy_table)):

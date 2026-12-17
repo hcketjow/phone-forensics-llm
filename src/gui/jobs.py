@@ -9,6 +9,7 @@ import time
 import zipfile
 
 from config import PROJECT_DIR, project_path
+from enums import JobKind, PhoneStatus
 from gui.store import APP_DIR, case_store
 from offline_mode import OFFLINE_ENVIRONMENT
 from timeutil import now
@@ -20,7 +21,7 @@ RESULT_LINE = re.compile(r"Wynik SQLite:\s*(.+data\.db)\s*$")
 STAGE_LINE = re.compile(r"^\[(\d)/4\]\s*(.+)")
 PROGRESS_LINE = re.compile(r"\[postęp\] (.+?) (\d+)/(\d+)")
 STAGES = {1: (3, 35, "Ekstrakcja danych"), 2: (35, 65, "Zdjęcia i OCR"), 3: (65, 80, "Nagrania (Whisper)"), 4: (80, 97, "Tłumaczenie (Bielik)")}
-STARTABLE = ("dodany", "błąd", "przerwane")
+STARTABLE = (PhoneStatus.ADDED, PhoneStatus.ERROR, PhoneStatus.INTERRUPTED)
 ARCHIVES = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz")
 
 
@@ -155,40 +156,40 @@ class PipelineQueue:
             raise FileNotFoundError(f"nie ma takiej ścieżki: {path}")
         name = (name or "").strip() or phone_name(path)
         if os.path.isfile(path) and os.path.basename(path).endswith(".db"):
-            return case_store.add_phone(case_id, name, path, db_path=path, status="gotowe")
+            return case_store.add_phone(case_id, name, path, db_path=path, status=PhoneStatus.READY)
         if os.path.isfile(path) and is_archive(path):
-            return case_store.add_phone(case_id, name, path, status="dodany")
+            return case_store.add_phone(case_id, name, path, status=PhoneStatus.ADDED)
         if not os.path.isdir(path):
             raise ValueError("podaj folder ekstrakcji, archiwum (.zip/.tar) albo bazę data.db")
-        return case_store.add_phone(case_id, name, path, extraction_root=find_extraction_root(path), status="dodany")
+        return case_store.add_phone(case_id, name, path, extraction_root=find_extraction_root(path), status=PhoneStatus.ADDED)
 
     def add_uploaded(self, case_id, upload_dir, name):
         entries = os.listdir(upload_dir)
         if len(entries) == 1 and os.path.isfile(os.path.join(upload_dir, entries[0])) and is_archive(entries[0]):
             archive = os.path.join(upload_dir, entries[0])
-            return case_store.add_phone(case_id, name or phone_name(archive), archive, status="dodany")
+            return case_store.add_phone(case_id, name or phone_name(archive), archive, status=PhoneStatus.ADDED)
         return case_store.add_phone(case_id, name or os.path.basename(upload_dir), upload_dir,
-                                    extraction_root=find_extraction_root(upload_dir), status="dodany")
+                                    extraction_root=find_extraction_root(upload_dir), status=PhoneStatus.ADDED)
 
     def start(self, phone_id):
         phone = case_store.get_phone(phone_id)
         if not phone:
             raise ValueError("nie ma takiego telefonu")
-        if phone["status"] not in STARTABLE and phone["status"] != "gotowe":
+        if phone["status"] not in STARTABLE and phone["status"] != PhoneStatus.READY:
             raise ValueError(f"telefon jest w stanie „{phone['status']}” – nie można go teraz uruchomić")
         source = phone["source_path"] or ""
         if not phone["extraction_root"] and os.path.isfile(source) and is_archive(source):
             uploaded = os.path.realpath(source).startswith(os.path.realpath(EXTRACTIONS_DIR) + os.sep)
             target = (os.path.join(os.path.dirname(source), "rozpakowane") if uploaded
                       else unique_dir(os.path.join(EXTRACTIONS_DIR, safe_name(phone["name"]))))
-            self.enqueue(phone_id, "unpack", source, target)
+            self.enqueue(phone_id, JobKind.UNPACK, source, target)
             return
         if not phone["extraction_root"]:
             raise ValueError("ten telefon nie ma folderu ekstrakcji do przetworzenia (dodano gotową bazę)")
-        self.enqueue(phone_id, "pipeline")
+        self.enqueue(phone_id, JobKind.PIPELINE)
 
     def enqueue(self, phone_id, kind, *arguments):
-        case_store.update_phone(phone_id, status="w kolejce", error=None, stage="czeka w kolejce", progress=0)
+        case_store.update_phone(phone_id, status=PhoneStatus.QUEUED, error=None, stage="czeka w kolejce", progress=0)
         self.jobs.put((kind, phone_id, *arguments))
 
     def run_pipeline(self, phone_id):
@@ -197,13 +198,13 @@ class PipelineQueue:
             return
         os.makedirs(LOG_DIR, exist_ok=True)
         log_path = os.path.join(LOG_DIR, f"telefon_{phone_id}.log")
-        case_store.update_phone(phone_id, status="przetwarzanie", stage="start", log_path=log_path, error=None, progress=1)
+        case_store.update_phone(phone_id, status=PhoneStatus.PROCESSING, stage="start", log_path=log_path, error=None, progress=1)
         result, progress = None, Progress(phone_id)
         with open(log_path, "w", encoding="utf-8") as log:
             process = subprocess.Popen([sys.executable, "-u", PIPELINE, phone["extraction_root"]], cwd=PROJECT_DIR,
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
                                        env={**os.environ, **OFFLINE_ENVIRONMENT, "PYTHONUNBUFFERED": "1"})
-            for line in process.stdout:
+            for line in process.stdout or ():
                 log.write(line)
                 log.flush()
                 progress.feed(line)
@@ -213,25 +214,25 @@ class PipelineQueue:
         if result:
             result = project_path(result)
         if exit_code == 0 and result and os.path.exists(result):
-            case_store.update_phone(phone_id, status="gotowe", stage="zakończono", progress=100, db_path=result, finished_at=now())
+            case_store.update_phone(phone_id, status=PhoneStatus.READY, stage="zakończono", progress=100, db_path=result, finished_at=now())
         else:
-            case_store.update_phone(phone_id, status="błąd", error=f"pipeline zakończył się kodem {exit_code} – szczegóły w logu",
+            case_store.update_phone(phone_id, status=PhoneStatus.ERROR, error=f"pipeline zakończył się kodem {exit_code} – szczegóły w logu",
                                     finished_at=now())
 
     def work(self):
         while True:
             job = self.jobs.get()
             try:
-                if job[0] == "unpack":
+                if job[0] == JobKind.UNPACK:
                     _, phone_id, archive, target = job
-                    case_store.update_phone(phone_id, status="przetwarzanie", stage="Rozpakowywanie archiwum", progress=1)
+                    case_store.update_phone(phone_id, status=PhoneStatus.PROCESSING, stage="Rozpakowywanie archiwum", progress=1)
                     safe_extract(archive, target)
                     case_store.update_phone(phone_id, extraction_root=find_extraction_root(target))
                     self.run_pipeline(phone_id)
-                elif job[0] == "pipeline":
+                elif job[0] == JobKind.PIPELINE:
                     self.run_pipeline(job[1])
             except Exception as error:
-                case_store.update_phone(job[1], status="błąd", error=str(error), finished_at=now())
+                case_store.update_phone(job[1], status=PhoneStatus.ERROR, error=str(error), finished_at=now())
             finally:
                 self.jobs.task_done()
 

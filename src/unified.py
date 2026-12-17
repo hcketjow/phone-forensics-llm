@@ -9,7 +9,7 @@ from agent_domains import DOMAINS as AGENT_DOMAINS
 from config import project_path
 from contact_names import lid_numbers, number_key
 from databases import table_columns, table_exists
-from enums import FoundBy
+from enums import AccountKind, FoundBy, Method
 from text_keys import plain, seconds
 from timeutil import now
 
@@ -54,68 +54,68 @@ def aleapp_contact(row):
 
 
 def found_by(row):
-    return {FoundBy.TEXT: "agent (tekst)", FoundBy.ARTIFACT: "dekoder"}.get(row.get("found_by"), "agent")
+    return {FoundBy.TEXT: Method.AGENT_TEXT, FoundBy.ARTIFACT: Method.DECODER}.get(row.get("found_by"), Method.AGENT)
 
 
 def location_method(row):
-    return "dekoder" if any(name in str(row.get("source") or "") for name in ("GPS HAL", "Google Maps", "EXIF", "Video GPS")) else "adapter"
+    return Method.DECODER if any(name in str(row.get("source") or "") for name in ("GPS HAL", "Google Maps", "EXIF", "Video GPS")) else Method.ADAPTER
 
 
 def image_method(row):
-    return "+".join((["blip"] if row.get("description") else []) + (["yolo"] if row.get("labels") else []) + (["ocr"] if row.get("ocr_text") else [])) or "analiza obrazu"
+    return "+".join(([Method.BLIP] if row.get("description") else []) + ([Method.YOLO] if row.get("labels") else []) + ([Method.OCR] if row.get("ocr_text") else [])) or Method.IMAGE_ANALYSIS
 
 
 ADAPTER_SOURCES = (
-    ("wiadomosci", "messages", "adapter", {"time_utc": "time_utc", "source": "aplikacja", "direction": "kierunek", "contact": "kontakt", "contact_name": "nazwa_kontaktu",
+    ("wiadomosci", "messages", Method.ADAPTER, {"time_utc": "time_utc", "source": "aplikacja", "direction": "kierunek", "contact": "kontakt", "contact_name": "nazwa_kontaktu",
                                            "body": "tresc", "attachment": "zalacznik", "translated_text": "tlumaczenie", "artifact": "artifact", "type": "rodzaj"}),
-    ("wiadomosci", "aleapp_messages", "aleapp", {"time_utc": "time_utc", "source": "aplikacja", "direction": "kierunek", "contact": "kontakt",
+    ("wiadomosci", "aleapp_messages", Method.ALEAPP, {"time_utc": "time_utc", "source": "aplikacja", "direction": "kierunek", "contact": "kontakt",
                                                  "contact_name": "nazwa_kontaktu", "body": "tresc", "attachment": "zalacznik", "type": "rodzaj", "artifact": "artifact"}),
-    ("polaczenia", "calls", "adapter", {"time_utc": "time_utc", "source": "aplikacja", "direction": "kierunek", "number": "numer", "contact_name": "nazwa_kontaktu",
+    ("polaczenia", "calls", Method.ADAPTER, {"time_utc": "time_utc", "source": "aplikacja", "direction": "kierunek", "number": "numer", "contact_name": "nazwa_kontaktu",
                                         "duration_s": "czas_s", "artifact": "artifact"}),
-    ("polaczenia", "aleapp_calls", "aleapp", {"time_utc": "time_utc", "direction": "kierunek", "number": "numer", "duration_s": "czas_s", "artifact": "artifact"}),
-    ("osoby", "contacts", "adapter", contact),
-    ("osoby", "aleapp_contacts", "aleapp", aleapp_contact),
-    ("konta", "accounts", "adapter", {"name": "login", "type": "usluga", "source": "zrodlo", "artifact": "artifact"}),
-    ("konta", "saved_logins", "adapter", {"created_utc": "time_utc", "browser": "aplikacja", "url": "usluga", "username": "login", "artifact": "artifact"}),
-    ("konta", "aleapp_accounts", "aleapp", {"login": "login", "service": "usluga", "name": "nazwa", "artifact": "artifact"}),
+    ("polaczenia", "aleapp_calls", Method.ALEAPP, {"time_utc": "time_utc", "direction": "kierunek", "number": "numer", "duration_s": "czas_s", "artifact": "artifact"}),
+    ("osoby", "contacts", Method.ADAPTER, contact),
+    ("osoby", "aleapp_contacts", Method.ALEAPP, aleapp_contact),
+    ("konta", "accounts", Method.ADAPTER, {"name": "login", "type": "usluga", "source": "zrodlo", "artifact": "artifact"}),
+    ("konta", "saved_logins", Method.ADAPTER, {"created_utc": "time_utc", "browser": "aplikacja", "url": "usluga", "username": "login", "artifact": "artifact"}),
+    ("konta", "aleapp_accounts", Method.ALEAPP, {"login": "login", "service": "usluga", "name": "nazwa", "artifact": "artifact"}),
     ("miejsca", "locations", location_method, {"time_utc": "time_utc", "latitude": "latitude", "longitude": "longitude", "app": "aplikacja", "artifact": "artifact",
                                                "place": "nazwa", "source": "zrodlo", "reliability": "wiarygodnosc", "locality": "miejscowosc"}),
-    ("przegladanie", "browser_history", "adapter", {"time_utc": "time_utc", "browser": "aplikacja", "url": "url", "title": "tytul", "artifact": "artifact"}),
-    ("przegladanie", "searches", "adapter", {"time_utc": "time_utc", "browser": "aplikacja", "term": "fraza", "url": "url", "artifact": "artifact"}),
-    ("przegladanie", "typed_urls", "adapter", {"browser": "aplikacja", "typed_text": "fraza", "url": "url", "artifact": "artifact"}),
-    ("przegladanie", "cookies", "adapter", {"created_utc": "time_utc", "browser": "aplikacja", "host": "url", "name": "tytul", "artifact": "artifact"}),
-    ("przegladanie", "downloads", "adapter", {"time_utc": "time_utc", "browser": "aplikacja", "path": "tytul", "page_url": "url", "artifact": "artifact"}),
-    ("przegladanie", "autofill", "adapter", {"last_used_utc": "time_utc", "browser": "aplikacja", "field": "tytul", "value": "fraza", "artifact": "artifact"}),
-    ("przegladanie", "aleapp_history", "aleapp", {"time_utc": "time_utc", "browser": "aplikacja", "url": "url", "title": "tytul", "artifact": "artifact"}),
-    ("przegladanie", "aleapp_searches", "aleapp", {"time_utc": "time_utc", "source": "aplikacja", "term": "fraza", "url": "url", "artifact": "artifact"}),
-    ("aktywnosc", "app_usage", "adapter", {"time_utc": "time_utc", "end_utc": "koniec_utc", "package": "pakiet", "app_name": "nazwa", "event": "zdarzenie",
+    ("przegladanie", "browser_history", Method.ADAPTER, {"time_utc": "time_utc", "browser": "aplikacja", "url": "url", "title": "tytul", "artifact": "artifact"}),
+    ("przegladanie", "searches", Method.ADAPTER, {"time_utc": "time_utc", "browser": "aplikacja", "term": "fraza", "url": "url", "artifact": "artifact"}),
+    ("przegladanie", "typed_urls", Method.ADAPTER, {"browser": "aplikacja", "typed_text": "fraza", "url": "url", "artifact": "artifact"}),
+    ("przegladanie", "cookies", Method.ADAPTER, {"created_utc": "time_utc", "browser": "aplikacja", "host": "url", "name": "tytul", "artifact": "artifact"}),
+    ("przegladanie", "downloads", Method.ADAPTER, {"time_utc": "time_utc", "browser": "aplikacja", "path": "tytul", "page_url": "url", "artifact": "artifact"}),
+    ("przegladanie", "autofill", Method.ADAPTER, {"last_used_utc": "time_utc", "browser": "aplikacja", "field": "tytul", "value": "fraza", "artifact": "artifact"}),
+    ("przegladanie", "aleapp_history", Method.ALEAPP, {"time_utc": "time_utc", "browser": "aplikacja", "url": "url", "title": "tytul", "artifact": "artifact"}),
+    ("przegladanie", "aleapp_searches", Method.ALEAPP, {"time_utc": "time_utc", "source": "aplikacja", "term": "fraza", "url": "url", "artifact": "artifact"}),
+    ("aktywnosc", "app_usage", Method.ADAPTER, {"time_utc": "time_utc", "end_utc": "koniec_utc", "package": "pakiet", "app_name": "nazwa", "event": "zdarzenie",
                                            "details": "opis", "source": "zrodlo", "artifact": "artifact"}),
-    ("aktywnosc", "permission_access", "adapter", {"time_utc": "time_utc", "package": "pakiet", "app_name": "nazwa", "permission": "zdarzenie",
+    ("aktywnosc", "permission_access", Method.ADAPTER, {"time_utc": "time_utc", "package": "pakiet", "app_name": "nazwa", "permission": "zdarzenie",
                                                    "source": "zrodlo", "artifact": "artifact"}),
-    ("aktywnosc", "installed_apps", "adapter", {"package": "pakiet", "name": "nazwa", "source_file": "zrodlo"}),
-    ("aktywnosc", "routines", "adapter", {"time_utc": "time_utc", "name": "nazwa", "state": "zdarzenie", "artifact": "artifact"}),
-    ("aktywnosc", "messengers", "adapter", {"package": "pakiet", "name": "nazwa"}),
-    ("urzadzenie", "device_state", "adapter", {"time_utc": "time_utc", "event": "zdarzenie", "details": "opis", "source": "zrodlo", "artifact": "artifact"}),
-    ("urzadzenie", "bluetooth_devices", "adapter", {"paired_utc": "time_utc", "name": "nazwa", "mac_address": "mac", "device_type": "opis", "source_file": "zrodlo"}),
-    ("urzadzenie", "device_info", "adapter", {"key": "zdarzenie", "value": "opis", "source": "zrodlo"}),
-    ("kalendarz", "calendar_events", "adapter", {"start_utc": "time_utc", "end_utc": "koniec_utc", "title": "tytul", "location": "miejsce", "description": "opis",
+    ("aktywnosc", "installed_apps", Method.ADAPTER, {"package": "pakiet", "name": "nazwa", "source_file": "zrodlo"}),
+    ("aktywnosc", "routines", Method.ADAPTER, {"time_utc": "time_utc", "name": "nazwa", "state": "zdarzenie", "artifact": "artifact"}),
+    ("aktywnosc", "messengers", Method.ADAPTER, {"package": "pakiet", "name": "nazwa"}),
+    ("urzadzenie", "device_state", Method.ADAPTER, {"time_utc": "time_utc", "event": "zdarzenie", "details": "opis", "source": "zrodlo", "artifact": "artifact"}),
+    ("urzadzenie", "bluetooth_devices", Method.ADAPTER, {"paired_utc": "time_utc", "name": "nazwa", "mac_address": "mac", "device_type": "opis", "source_file": "zrodlo"}),
+    ("urzadzenie", "device_info", Method.ADAPTER, {"key": "zdarzenie", "value": "opis", "source": "zrodlo"}),
+    ("kalendarz", "calendar_events", Method.ADAPTER, {"start_utc": "time_utc", "end_utc": "koniec_utc", "title": "tytul", "location": "miejsce", "description": "opis",
                                                  "calendar": "zrodlo", "artifact": "artifact"}),
-    ("reakcje", "aleapp_reactions", "aleapp", {"time_utc": "time_utc", "direction": "kierunek", "contact": "kontakt", "contact_name": "nazwa_kontaktu", "reaction": "reakcja",
+    ("reakcje", "aleapp_reactions", Method.ALEAPP, {"time_utc": "time_utc", "direction": "kierunek", "contact": "kontakt", "contact_name": "nazwa_kontaktu", "reaction": "reakcja",
                                                "body": "tresc", "artifact": "artifact"}),
-    ("zmiany", "aleapp_changes", "aleapp", {"time_utc": "time_utc", "event": "zdarzenie", "direction": "kierunek", "contact": "kontakt", "contact_name": "nazwa_kontaktu",
+    ("zmiany", "aleapp_changes", Method.ALEAPP, {"time_utc": "time_utc", "event": "zdarzenie", "direction": "kierunek", "contact": "kontakt", "contact_name": "nazwa_kontaktu",
                                             "body": "tresc", "message_utc": "wyslano_utc", "artifact": "artifact"}),
-    ("schowek", "aleapp_clipboard", "aleapp", {"time_utc": "time_utc", "kind": "rodzaj", "body": "tresc", "app": "pakiet", "artifact": "artifact"}),
-    ("poczta", "aleapp_mail", "aleapp", {"time_utc": "time_utc", "account": "konto", "sender": "nadawca", "recipient": "odbiorca", "subject": "temat", "body": "tresc",
+    ("schowek", "aleapp_clipboard", Method.ALEAPP, {"time_utc": "time_utc", "kind": "rodzaj", "body": "tresc", "app": "pakiet", "artifact": "artifact"}),
+    ("poczta", "aleapp_mail", Method.ALEAPP, {"time_utc": "time_utc", "account": "konto", "sender": "nadawca", "recipient": "odbiorca", "subject": "temat", "body": "tresc",
                                          "artifact": "artifact"}),
-    ("media", "media", "adapter", {"taken_utc": "time_utc", "name": "nazwa", "device_path": "sciezka", "mime_type": "typ", "size": "rozmiar", "latitude": "latitude",
+    ("media", "media", Method.ADAPTER, {"taken_utc": "time_utc", "name": "nazwa", "device_path": "sciezka", "mime_type": "typ", "size": "rozmiar", "latitude": "latitude",
                                    "longitude": "longitude", "source": "zrodlo", "artifact": "artifact"}),
-    ("media", "photos", "adapter", {"taken_utc": "time_utc", "app": "aplikacja", "name": "nazwa", "path": "sciezka", "size": "rozmiar", "latitude": "latitude",
+    ("media", "photos", Method.ADAPTER, {"taken_utc": "time_utc", "app": "aplikacja", "name": "nazwa", "path": "sciezka", "size": "rozmiar", "latitude": "latitude",
                                     "longitude": "longitude", "artifact": "artifact"}),
-    ("media", "voices", "adapter", {"file_time_utc": "time_utc", "app": "aplikacja", "name": "nazwa", "path": "sciezka", "size": "rozmiar", "artifact": "artifact"}),
+    ("media", "voices", Method.ADAPTER, {"file_time_utc": "time_utc", "app": "aplikacja", "name": "nazwa", "path": "sciezka", "size": "rozmiar", "artifact": "artifact"}),
     ("media", "image_analysis", image_method, {"taken_utc": "time_utc", "app": "aplikacja", "name": "nazwa", "path": "sciezka", "description": "opis", "labels": "obiekty",
                                                "ocr_text": "tekst", "translated_text": "tlumaczenie", "artifact": "artifact"}),
-    ("media", "detections", "yolo", {"app": "aplikacja", "name": "nazwa", "path": "sciezka", "taken_utc": "time_utc", "artifact": "artifact"}),
-    ("media", "transcriptions", "whisper", {"file_time_utc": "time_utc", "app": "aplikacja", "name": "nazwa", "path": "sciezka", "text": "tekst",
+    ("media", "detections", Method.YOLO, {"app": "aplikacja", "name": "nazwa", "path": "sciezka", "taken_utc": "time_utc", "artifact": "artifact"}),
+    ("media", "transcriptions", Method.WHISPER, {"file_time_utc": "time_utc", "app": "aplikacja", "name": "nazwa", "path": "sciezka", "text": "tekst",
                                             "translated_text": "tlumaczenie", "artifact": "artifact"}),
 )
 AGENT_SOURCES = tuple(
@@ -218,16 +218,17 @@ def whatsapp_preferences(database):
             except (ElementTree.ParseError, OSError):
                 continue
             for element in root.iter("string"):
-                if element.get("name") in PREFERENCES and (element.text or "").strip():
-                    yield element.get("name"), element.text.strip(), f"com.whatsapp/shared_prefs/{name}"
+                key, text = element.get("name"), (element.text or "").strip()
+                if key in PREFERENCES and text:
+                    yield key, text, f"com.whatsapp/shared_prefs/{name}"
 
 
 def derived(database, domain, lids):
     def record(**values):
-        return {"values": values, "methods": ["dekoder"], "details": {}, "agent_free": False}
+        return {"values": values, "methods": [Method.DECODER], "details": {}, "agent_free": False}
 
     if domain == "osoby":
-        return [record(login=f"{lid}@lid", telefon=number, rodzaj="WhatsApp LID", zrodlo="wa.db / wa_address_book, msgstore.db / jid_map", aplikacja="com.whatsapp")
+        return [record(login=f"{lid}@lid", telefon=number, rodzaj=AccountKind.LID, zrodlo="wa.db / wa_address_book, msgstore.db / jid_map", aplikacja="com.whatsapp")
                 for lid, number in sorted(lids.items())]
     if domain != "konta":
         return []
@@ -238,19 +239,19 @@ def derived(database, domain, lids):
         except (TypeError, ValueError, AttributeError):
             continue
         if number_key(number):
-            found.append(record(login=number, rodzaj="numer własny", usluga="numer własny w ustawieniach RCS", zrodlo=artifact, artifact=artifact))
+            found.append(record(login=number, rodzaj=AccountKind.OWN_NUMBER, usluga="numer własny w ustawieniach RCS", zrodlo=artifact, artifact=artifact))
     for key, value, source in whatsapp_preferences(database):
-        kind = "profil własny" if key == "push_name" else "numer własny"
-        if kind == "profil własny" or number_key(value):
+        kind = AccountKind.OWN_PROFILE if key == "push_name" else AccountKind.OWN_NUMBER
+        if kind == AccountKind.OWN_PROFILE or number_key(value):
             found.append(record(login=value, rodzaj=kind, usluga=PREFERENCES[key], zrodlo=source, aplikacja="com.whatsapp"))
     return found
 
 
 def mark_duplicates(records, same, window, snippet=None):
     trusted = [(number, record["values"], seconds(record["values"].get("time_utc"))) for number, record in enumerate(records, 1)
-               if "adapter" in record["methods"]]
+               if Method.ADAPTER in record["methods"]]
     kept = []
-    agent_only = [(number, record) for number, record in enumerate(records, 1) if not {"adapter", "aleapp"} & set(record["methods"])]
+    agent_only = [(number, record) for number, record in enumerate(records, 1) if not {Method.ADAPTER, Method.ALEAPP} & set(record["methods"])]
     for number, record in sorted(agent_only, key=lambda entry: not filled(entry[1]["values"].get("kierunek"))):
         values, moment = record["values"], seconds(record["values"].get("time_utc"))
         original = next((other for other, other_values, other_moment in trusted + kept
@@ -295,10 +296,11 @@ def control(database, domain):
             if target_id not in cache:
                 found = database.execute(f"SELECT * FROM dane_{domain} WHERE id = ?", (target_id,)).fetchone() if target_id else None
                 cache = {target_id: (dict(zip(names, found)), json.loads(found[names.index("szczegoly")] or "{}")) if found else None}
-            if cache[target_id] is None:
+            entry = cache[target_id]
+            if entry is None:
                 missing_rows += 1
                 continue
-            record, details = cache[target_id]
+            record, details = entry
             targets = resolved(mapping, row)
             rests = details.get(table, [])
             for column, value in row.items():
@@ -321,9 +323,9 @@ def save_aleapp_agreement(database):
     rows = []
     for domain in SHARED_DOMAINS:
         methods = [set(row[0].split("+")) for row in database.execute(f"SELECT metoda FROM dane_{domain}")]
-        both = sum({"adapter", "aleapp"} <= method for method in methods)
-        adapter_only = sum("adapter" in method and "aleapp" not in method for method in methods)
-        aleapp_only = sum("aleapp" in method and "adapter" not in method for method in methods)
+        both = sum({Method.ADAPTER, Method.ALEAPP} <= method for method in methods)
+        adapter_only = sum(Method.ADAPTER in method and Method.ALEAPP not in method for method in methods)
+        aleapp_only = sum(Method.ALEAPP in method and Method.ADAPTER not in method for method in methods)
         total = both + adapter_only + aleapp_only
         rows.append((domain, both, adapter_only, aleapp_only, round(100 * both / total, 1) if total else None))
     database.executemany(f"INSERT INTO {AGREEMENT} VALUES (?, ?, ?, ?, ?)", rows)

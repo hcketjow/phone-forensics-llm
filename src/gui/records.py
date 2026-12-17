@@ -4,12 +4,11 @@ from functools import lru_cache
 
 from contact_names import number_key
 from databases import table_exists
+from enums import AccountKind, LocationTier, PlaceCategory
 from gui import analysis
 
 AGENT_ONLY_DOMAINS = ("wiadomosci", "polaczenia", "miejsca", "aktywnosc", "urzadzenie")
-OWN_NUMBER, OWN_PROFILE, LID = "numer własny", "profil własny", "WhatsApp LID"
 OWN_POSITION = {"twoja lokalizacja", "your location", "moja lokalizacja"}
-DEVICE, UNTIMED, BUFFER, SEARCHED, ROUTE, SUGGESTED = range(6)
 MEDIA_TABLES = ("image_analysis", "transcriptions", "photos", "voices", "media")
 
 
@@ -46,18 +45,18 @@ def camera_image(image):
 
 def place_category(row):
     source, place = row["zrodlo"] or "", analysis.strip_pl(row["nazwa"] if row["nazwa"] != row["miejscowosc"] else "").strip()
-    if row["wiarygodnosc"] == "fizyczna":
-        return DEVICE if row["time_utc"] else UNTIMED
+    if row["wiarygodnosc"] == LocationTier.PHYSICAL:
+        return PlaceCategory.DEVICE if row["time_utc"] else PlaceCategory.UNTIMED
     if "cache " in source and "place cache" not in source and place in OWN_POSITION:
-        return BUFFER
+        return PlaceCategory.BUFFER
     if "search history" in source:
-        return SEARCHED
-    return ROUTE if "route" in source else SUGGESTED
+        return PlaceCategory.SEARCHED
+    return PlaceCategory.ROUTE if "route" in source else PlaceCategory.SUGGESTED
 
 
 @lru_cache(maxsize=64)
 def lids_at(db_path, modified):
-    return {row["login"].split("@")[0]: number_key(row["telefon"]) for row in read(db_path, "osoby", f"rodzaj = '{LID}'")}
+    return {row["login"].split("@")[0]: number_key(row["telefon"]) for row in read(db_path, "osoby", f"rodzaj = '{AccountKind.LID}'")}
 
 
 def lids(db_path):
@@ -78,7 +77,7 @@ def calls(db_path):
 
 
 def contacts(db_path):
-    return [(row["nazwa"], row["telefon"] or row["email"] or row["login"]) for row in read(db_path, "osoby", f"COALESCE(rodzaj, '') != '{LID}'")]
+    return [(row["nazwa"], row["telefon"] or row["email"] or row["login"]) for row in read(db_path, "osoby", f"COALESCE(rodzaj, '') != '{AccountKind.LID}'")]
 
 
 def identifiers(db_path, extra_lids=None):

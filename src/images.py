@@ -4,11 +4,13 @@ import gc
 import os
 import sqlite3
 from collections import Counter
+from typing import cast
 
 import torch
 from PIL import Image
 from transformers import BlipForConditionalGeneration, BlipProcessor
 from ultralytics import YOLO
+from ultralytics.engine.results import Results
 
 from config import CAPTION_MAX_TOKENS, CAPTION_MODEL, YOLO_PROG, YOLO_WAGI
 from databases import ensure_column, find_database, resolve_media
@@ -67,12 +69,13 @@ def free_gpu():
 
 
 class ImageAnalyzer:
+    device: str
+    yolo_model: YOLO
+    caption_processor: BlipProcessor
+    caption_model: BlipForConditionalGeneration
+
     def __init__(self, database_path):
         self.database_path = database_path
-        self.device = None
-        self.yolo_model = None
-        self.caption_processor = None
-        self.caption_model = None
 
     def load_models(self):
         self.device = pick_device()
@@ -80,14 +83,14 @@ class ImageAnalyzer:
         self.yolo_model = YOLO(YOLO_WAGI)
         print(f"Opis sceny: model={CAPTION_MODEL} device={self.device}")
         self.caption_processor = BlipProcessor.from_pretrained(CAPTION_MODEL, local_files_only=offline_mode.LOCAL_FILES_ONLY)
-        self.caption_model = BlipForConditionalGeneration.from_pretrained(
-            CAPTION_MODEL, local_files_only=offline_mode.LOCAL_FILES_ONLY).to(self.device)
+        self.caption_model = BlipForConditionalGeneration.from_pretrained(CAPTION_MODEL, local_files_only=offline_mode.LOCAL_FILES_ONLY)
+        BlipForConditionalGeneration.to(self.caption_model, self.device)
 
     def detect(self, image_path):
-        result = self.yolo_model(image_path, conf=YOLO_PROG, verbose=False)[0]
+        result = cast(list[Results], self.yolo_model(image_path, conf=YOLO_PROG, verbose=False))[0]
         image_height, image_width = result.orig_shape
         detections = []
-        for box in result.boxes:
+        for box in result.boxes or ():
             label = result.names[int(box.cls[0])]
             box_x, box_y, box_width, box_height = (float(coordinate) for coordinate in box.xywhn[0])
             confidence = round(float(box.conf[0]), 3)
@@ -96,7 +99,7 @@ class ImageAnalyzer:
 
     def caption(self, image_path):
         image = Image.open(image_path).convert("RGB")
-        inputs = self.caption_processor(image, return_tensors="pt").to(self.device)
+        inputs = self.caption_processor.image_processor(image, return_tensors="pt").to(self.device)
         tokens = self.caption_model.generate(**inputs, max_new_tokens=CAPTION_MAX_TOKENS)
         return self.caption_processor.decode(tokens[0], skip_special_tokens=True).strip()
 

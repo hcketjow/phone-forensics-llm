@@ -3,6 +3,7 @@ import sqlite3
 
 from config import PROJECT_DIR
 from databases import ensure_column
+from enums import PhoneStatus
 from timeutil import now
 
 APP_DIR = os.path.join(PROJECT_DIR, "data", "app")
@@ -67,8 +68,8 @@ class CaseStore:
             return database.execute(query, params).lastrowid
 
     def mark_interrupted(self):
-        self.execute("UPDATE phones SET status = 'przerwane', error = 'serwer został zamknięty w trakcie przetwarzania' "
-                     "WHERE status IN ('przetwarzanie', 'w kolejce')")
+        self.execute("UPDATE phones SET status = ?, error = 'serwer został zamknięty w trakcie przetwarzania' WHERE status IN (?, ?)",
+                     PhoneStatus.INTERRUPTED, PhoneStatus.PROCESSING, PhoneStatus.QUEUED)
 
     def list_cases(self):
         return self.rows("""SELECT c.*, COUNT(p.id) AS phones FROM cases c LEFT JOIN phones p ON p.case_id = c.id
@@ -101,7 +102,7 @@ class CaseStore:
         phone = self.one("SELECT * FROM phones WHERE id = ?", phone_id)
         return labeled(phone) if phone else None
 
-    def add_phone(self, case_id, name, source_path, extraction_root=None, db_path=None, status="w kolejce"):
+    def add_phone(self, case_id, name, source_path, extraction_root=None, db_path=None, status=PhoneStatus.QUEUED):
         return self.execute("""INSERT INTO phones (case_id, name, source_path, extraction_root, db_path, status, created_at)
                                VALUES (?, ?, ?, ?, ?, ?, ?)""", case_id, name, source_path, extraction_root, db_path,
                             status, now())

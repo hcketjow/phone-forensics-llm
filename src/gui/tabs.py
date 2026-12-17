@@ -3,7 +3,7 @@ import os
 import re
 
 from contact_names import number_key
-from enums import Reliability
+from enums import AccountKind, Direction, Method, PlaceCategory, Reliability
 from geo import haversine_km
 from gui import analysis, records
 from gui.periods import in_period
@@ -11,11 +11,11 @@ from gui.timeframe import phone_frame
 
 APP_NAMES = {"com.whatsapp": "WhatsApp", "com.samsung.android.messaging": "SMS", "com.android.providers.telephony": "SMS",
              "com.samsung.android.providers.contacts": "SMS"}
-RELIABILITY = {records.DEVICE: Reliability.HIGH, records.UNTIMED: Reliability.HIGH, records.BUFFER: Reliability.LOW,
-               records.SEARCHED: Reliability.MEDIUM, records.ROUTE: Reliability.LOW, records.SUGGESTED: Reliability.LOW}
+RELIABILITY = {PlaceCategory.DEVICE: Reliability.HIGH, PlaceCategory.UNTIMED: Reliability.HIGH, PlaceCategory.BUFFER: Reliability.LOW,
+               PlaceCategory.SEARCHED: Reliability.MEDIUM, PlaceCategory.ROUTE: Reliability.LOW, PlaceCategory.SUGGESTED: Reliability.LOW}
 RELIABILITY_RANK = {Reliability.HIGH: 0, Reliability.MEDIUM: 1, Reliability.LOW: 2}
-KIND = {records.DEVICE: "pozycja urządzenia", records.UNTIMED: "pozycja urządzenia bez czasu", records.BUFFER: "bufor Map (czas zapisu pliku)",
-        records.SEARCHED: "wyszukane w Mapach", records.ROUTE: "cel trasy", records.SUGGESTED: "inne dane Map"}
+KIND = {PlaceCategory.DEVICE: "pozycja urządzenia", PlaceCategory.UNTIMED: "pozycja urządzenia bez czasu", PlaceCategory.BUFFER: "bufor Map (czas zapisu pliku)",
+        PlaceCategory.SEARCHED: "wyszukane w Mapach", PlaceCategory.ROUTE: "cel trasy", PlaceCategory.SUGGESTED: "inne dane Map"}
 FILE_COLUMNS = ("path", "exported_path", "path_in_extraction")
 
 
@@ -55,7 +55,7 @@ def conversations(db_path):
         item["last"] = row["time"] or item["last"]
         text = row["body"] or (f"[{row['type']}]" if row["type"] and row["type"] != "text" else "")
         if text:
-            item["preview"] = ("→ " if row["direction"] == "sent" else "") + text[:90]
+            item["preview"] = ("→ " if row["direction"] == Direction.SENT else "") + text[:90]
     return sorted(found.values(), key=lambda conversation: conversation["last"] or "", reverse=True)
 
 
@@ -77,7 +77,7 @@ def calls(db_path):
 
 def persons(db_path):
     grouped = {}
-    for row in records.read(db_path, "osoby", f"COALESCE(rodzaj, '') != '{records.LID}'", agent_only=True):
+    for row in records.read(db_path, "osoby", f"COALESCE(rodzaj, '') != '{AccountKind.LID}'", agent_only=True):
         key = (analysis.strip_pl(row["nazwa"]).strip(), number_key(row["telefon"]) or row["telefon"], (row["email"] or "").lower(), row["login"])
         item = grouped.setdefault(key, {"name": row["nazwa"], "phone": row["telefon"], "email": row["email"], "handle": row["login"], "reliability": None,
                                         "sources": set(), "methods": set()})
@@ -96,14 +96,18 @@ def agent_detail(row, column):
 def locations(db_path):
     found = []
     for row in records.read(db_path, "miejsca", "COALESCE(wiarygodnosc, '') != 'szum dekodera'"):
-        mention = row["metoda"] in ("agent", "agent (tekst)")
+        mention = row["metoda"] in (Method.AGENT, Method.AGENT_TEXT)
         category = None if mention else records.place_category(row)
         chosen = agent_detail(row, "category") or agent_detail(row, "reason")
-        if category == records.SUGGESTED and not chosen:
+        if category == PlaceCategory.SUGGESTED and not chosen:
             continue
-        kind = ("wzmianka w tekście" if row["metoda"] == "agent (tekst)" else "tabela aplikacji") if mention else KIND[category]
+        if category is None:
+            kind = "wzmianka w tekście" if row["metoda"] == Method.AGENT_TEXT else "tabela aplikacji"
+            reliability = row["wiarygodnosc"]
+        else:
+            kind, reliability = KIND[category], RELIABILITY[category]
         found.append({"time_utc": row["time_utc"], "latitude": row["latitude"], "longitude": row["longitude"], "place": row["nazwa"], "address": row["adres"],
-                      "reliability": row["wiarygodnosc"] if mention else RELIABILITY[category], "found_by": kind,
+                      "reliability": reliability, "found_by": kind,
                       "quote": agent_detail(row, "quote"), "reason": agent_detail(row, "reason"), "source": row["zrodlo"], "artifact": row["artifact"]})
     found.sort(key=lambda row: (RELIABILITY_RANK.get(row["reliability"], 3), row["time_utc"] is None, row["time_utc"] or ""))
     return local_times(db_path, found)
@@ -130,10 +134,10 @@ def traces(db_path, owner):
     for row in records.read(db_path, "schowek"):
         found.append({"time_utc": row["time_utc"], "kind": "schowek", "who": None, "text": row["tresc"] or f"[{row['rodzaj'] or 'bez tekstu'}]", "source": row["pakiet"]})
     for row in records.read(db_path, "zmiany"):
-        found.append({"time_utc": row["time_utc"], "kind": f"{row['zdarzenie']} wiadomości", "who": owner if row["kierunek"] == "sent" else row["nazwa_kontaktu"] or row["kontakt"],
+        found.append({"time_utc": row["time_utc"], "kind": f"{row['zdarzenie']} wiadomości", "who": owner if row["kierunek"] == Direction.SENT else row["nazwa_kontaktu"] or row["kontakt"],
                       "text": row["tresc"] or "[treść usunięta]", "source": "WhatsApp"})
     for row in records.read(db_path, "reakcje"):
-        found.append({"time_utc": row["time_utc"], "kind": "reakcja", "who": owner if row["kierunek"] == "sent" else row["nazwa_kontaktu"] or row["kontakt"],
+        found.append({"time_utc": row["time_utc"], "kind": "reakcja", "who": owner if row["kierunek"] == Direction.SENT else row["nazwa_kontaktu"] or row["kontakt"],
                       "text": f"{row['reakcja'] or 'cofnięta'} na: {row['tresc'] or ''}", "source": "WhatsApp"})
     for row in records.read(db_path, "poczta"):
         found.append({"time_utc": row["time_utc"], "kind": "poczta", "who": row["nadawca"], "text": f"{row['temat'] or ''} – {analysis.clip(row['tresc'], 300)}", "source": f"Gmail, {row['konto']}"})
@@ -184,7 +188,8 @@ def shared_places(phones):
                 for point_b in points[phone_b]:
                     located = point_a["latitude"] is not None and point_b["latitude"] is not None
                     distance = haversine_km(point_a["latitude"], point_a["longitude"], point_b["latitude"], point_b["longitude"]) if located else None
-                    close = distance is not None and distance <= 1
+                    distance_km = round(distance, 2) if distance is not None and distance <= 1 else None
+                    close = distance_km is not None
                     same_name = normalized_place(point_a["place"]) not in records.OWN_POSITION | {""} and normalized_place(point_a["place"]) == normalized_place(point_b["place"])
                     key = (phone_a, phone_b, normalized_place(point_a["place"]) or round(point_a["latitude"] or 0, 3),
                            normalized_place(point_b["place"]) or round(point_b["latitude"] or 0, 3))
@@ -192,7 +197,7 @@ def shared_places(phones):
                         continue
                     seen.add(key)
                     found.append({"phone_a": names[phone_a], "phone_b": names[phone_b], "point_a": point_a, "point_b": point_b, "same_name": same_name,
-                                  "distance_km": round(distance, 2) if close else None})
+                                  "distance_km": distance_km})
     return sorted(found, key=lambda entry: (not entry["same_name"], entry["distance_km"] if entry["distance_km"] is not None else 99))
 
 

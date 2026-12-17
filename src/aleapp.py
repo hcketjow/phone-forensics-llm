@@ -8,6 +8,7 @@ import subprocess
 
 from contact_names import lid_numbers, number_key
 from databases import table_exists
+from enums import Direction
 from timeutil import format_utc
 
 REPORT, LAVA = "aleapp", "_lava_artifacts.db"
@@ -27,8 +28,9 @@ TABLES = {
     "aleapp_mail": ("time_utc", "account", "sender", "recipient", "subject", "body", "artifact"),
 }
 CHECK = "aleapp_kontrola"
-DIRECTIONS = {"Outgoing": "sent", "Sent": "sent", "Incoming": "received", "Received": "received"}
-CALLS = {"Outgoing": "outgoing", "Incoming": "incoming", "Missed": "missed", "Rejected": "rejected", "Blocked": "blocked"}
+DIRECTIONS = {"Outgoing": Direction.SENT, "Sent": Direction.SENT, "Incoming": Direction.RECEIVED, "Received": Direction.RECEIVED}
+CALLS = {"Outgoing": Direction.OUTGOING, "Incoming": Direction.INCOMING, "Missed": Direction.MISSED, "Rejected": Direction.REJECTED,
+         "Blocked": Direction.BLOCKED}
 
 
 def text(value):

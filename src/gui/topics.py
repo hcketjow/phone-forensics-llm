@@ -9,6 +9,7 @@ from sklearn.cluster import KMeans
 
 from agents import OllamaJSON
 from config import BIELIK_MODEL
+from enums import TopicStatus
 from gui import analysis, embeddings, tabs
 from gui.store import APP_DIR, app_database
 from gui.timeframe import phone_frame
@@ -78,19 +79,20 @@ def compute(phone, endpoint):
         if len(items) < MIN_TEXTS:
             data = {"topics": [], "texts": len(items), "note": "za mało tekstów do wyznaczenia tematów"}
         else:
-            _status[db_path] = {"status": "liczenie", "stage": "embeddingi wiadomości"}
+            _status[db_path] = {"status": TopicStatus.COUNTING, "stage": "embeddingi wiadomości"}
 
             def show_progress(done, total):
-                _status.update({db_path: {"status": "liczenie", "stage": f"embeddingi {done}/{total}"}})
+                _status.update({db_path: {"status": TopicStatus.COUNTING, "stage": f"embeddingi {done}/{total}"}})
 
             vectors = embeddings.embedding_cache.embed([embeddings.item_text(item) for item in items], endpoint, progress=show_progress)
             topic_count = max(MIN_TOPICS, min(MAX_TOPICS, round(math.sqrt(len(items) / 2))))
-            model = KMeans(n_clusters=topic_count, n_init=10, random_state=0).fit(vectors)
+            model = KMeans(n_clusters=topic_count, random_state=0).set_params(n_init=10)
+            labels = model.fit_predict(vectors)
             llm = OllamaJSON(BIELIK_MODEL, endpoint, num_ctx=8192, num_gpu=None)
             topics = []
             for number, center in enumerate(model.cluster_centers_):
-                _status[db_path] = {"status": "liczenie", "stage": f"Bielik nazywa tematy {number + 1}/{topic_count}"}
-                members = [index for index, cluster_label in enumerate(model.labels_) if cluster_label == number]
+                _status[db_path] = {"status": TopicStatus.COUNTING, "stage": f"Bielik nazywa tematy {number + 1}/{topic_count}"}
+                members = [index for index, cluster_label in enumerate(labels) if cluster_label == number]
                 members.sort(key=lambda index: -float(vectors[index] @ center))
                 label, description = label_topic(llm, [embeddings.item_text(items[index]) for index in members[:REPRESENTATIVES]])
                 times = sorted(items[index]["time_utc"] for index in members if items[index].get("time_utc"))
@@ -109,7 +111,7 @@ def compute(phone, endpoint):
                              (db_path, signature(items), json.dumps(data, ensure_ascii=False), now()))
         _status.pop(db_path, None)
     except Exception as error:
-        _status[db_path] = {"status": "błąd", "stage": str(error)}
+        _status[db_path] = {"status": TopicStatus.ERROR, "stage": str(error)}
 
 
 def start(phone, endpoint, force=False):
@@ -117,9 +119,9 @@ def start(phone, endpoint, force=False):
         if not force:
             data = cached(phone)
             if data is not None:
-                return {"status": "gotowe", **data}
+                return {"status": TopicStatus.READY, **data}
         current = _status.get(phone["db_path"])
-        if not current or current["status"] == "błąd":
-            _status[phone["db_path"]] = {"status": "liczenie", "stage": "start"}
+        if not current or current["status"] == TopicStatus.ERROR:
+            _status[phone["db_path"]] = {"status": TopicStatus.COUNTING, "stage": "start"}
             threading.Thread(target=compute, args=(phone, endpoint), daemon=True).start()
         return dict(_status[phone["db_path"]])

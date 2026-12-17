@@ -6,7 +6,7 @@ import sqlite3
 
 from agent_domains import DOMAINS
 from config import PROJECT_DIR
-from enums import Stage
+from enums import Decision, Stage
 from timeutil import now
 
 MEMORY_PATH = os.path.join(PROJECT_DIR, "data", "agent_memory.db")
@@ -101,7 +101,7 @@ def seed_from_database(database_path, source=None):
         if table is None:
             continue
         details = json.loads(details) if details else {}
-        if stage == Stage.SELECTION and decision == "pominięta" and "indeks pełnotekstowy" not in (reason or ""):
+        if stage == Stage.SELECTION and decision == Decision.SKIPPED and "indeks pełnotekstowy" not in (reason or ""):
             memory.remember_selection(table, domain, False, "")
             counts["selection"] += 1
         elif stage == Stage.TABLE and "mapping" in details:
@@ -112,8 +112,8 @@ def seed_from_database(database_path, source=None):
                                                      "mapping": details["mapping"], "second_opinion": details.get("second_opinion")})
             counts["selection"] += 1
             counts["analysis"] += 1
-        elif stage == Stage.VERIFICATION and decision in ("potwierdzona", "szum (weryfikacja)"):
-            kind = DOMAINS[domain].verify_label if decision == "potwierdzona" else (reason or "").split(":", 1)[0]
+        elif stage == Stage.VERIFICATION and decision in (Decision.CONFIRMED, Decision.NOISE_VERIFICATION):
+            kind = DOMAINS[domain].verify_label if decision == Decision.CONFIRMED else (reason or "").split(":", 1)[0]
             memory.remember_verification(table, domain, kind, reason)
             counts["verification"] += 1
     print(f"  pamięć decyzji z {source}: selekcja {counts['selection']}, analiza {counts['analysis']}, "

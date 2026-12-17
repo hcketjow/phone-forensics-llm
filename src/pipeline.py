@@ -1,6 +1,7 @@
 import argparse
 import os
 import shutil
+
 from aleapp import extract_and_import
 from config import BIELIK_MODEL, OLLAMA_NUM_GPU, OLLAMA_URL, OLLAMA_WORKERS, RESULTS_DIR
 from databases import find_database, new_run_directory
@@ -30,7 +31,7 @@ def copy_database_to_results(database_path, results=RESULTS_DIR):
     return run_directory, output_database
 
 
-def prepare_database(parser, args):
+def prepare_database(parser: argparse.ArgumentParser, args):
     if args.database and args.extraction:
         parser.error("Podaj albo --database, albo folder ekstrakcji, nie oba")
     if args.database:

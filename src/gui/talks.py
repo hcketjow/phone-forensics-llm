@@ -2,18 +2,21 @@ import re
 
 import requests
 
-from ollama_env import token_batches
 from contact_names import number_key
+from enums import Direction
 from gui import analysis, people, records
+from ollama_env import token_batches
 
 MESSAGES_QUESTION = re.compile(r"\b(na|od|do|po)?pisa\w*|\bwiadomosc\w*|\bsms\w*")
 CALLS_QUESTION = re.compile(r"\b(za|od|prze|wy)?dzwoni\w*|polaczen|rozmow\w* telefon")
 SUMMARY_QUESTION = re.compile(r"o czym\b|stresc|podsumuj|jaka (byla )?(relacja|znajomosc)|czego dotycz")
 TOPIC = re.compile(r"^\s*o (jak|kim|ktor|co\b)|^\s*(jak(?!ie wiadomosc)|czy|dlaczego|na ktor|skad|po co)|(pisa\w*|wiadomosc\w*|sms\w*) (?:\w+ ){0,3}o (?!godz|\d)|grozi|grozb|gdzie|dlaczego|jaki jest numer|czy (kto|w|s)")
 COUNT = re.compile(r"\bile\b|liczb")
-CALL_STATES = {"missed": "nieodebrane", "rejected": "odrzucone", "incoming": "przychodzące", "outgoing": "wychodzące", "blocked": "zablokowane"}
+CALL_STATES = {Direction.MISSED: "nieodebrane", Direction.REJECTED: "odrzucone", Direction.INCOMING: "przychodzące", Direction.OUTGOING: "wychodzące",
+               Direction.BLOCKED: "zablokowane"}
 NOT_NAMES = {"whatsapp", "sms", "mms", "utc", "samsung", "telefon", "messenger", "bielik"}
-OUTGOING, INCOMING = ("sent", "outgoing"), ("received", "incoming", "missed", "rejected", "blocked")
+OUTGOING = (Direction.SENT, Direction.OUTGOING)
+INCOMING = (Direction.RECEIVED, Direction.INCOMING, Direction.MISSED, Direction.REJECTED, Direction.BLOCKED)
 MAX_LIST, SUMMARY_TOKENS, MAX_PARTS, SAME_MESSAGE_S = 100, 2300, 15, 10
 BY_CODE = "Odpowiedź złożona przez kod z danych, bez udziału modelu. Godziny w czasie telefonu ({zone})."
 
