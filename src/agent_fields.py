@@ -1,12 +1,25 @@
 import re
 from dataclasses import dataclass
 from urllib.parse import unquote
+
 from file_artifacts import TOKEN
 from timeutil import to_utc, webkit_to_utc
 
 PLACEHOLDERS = {"", "null", "none", "unknown", "undefined", "nan", "n/a", "-", "0", "0.0", "default"}
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}")
 COORDS = re.compile(r"(-?\d{1,2}\.\d{3,})\s*[,;]\s*(-?\d{1,3}\.\d{3,})")
+HEX_LIKE = re.compile(r"(?=.*\d)[0-9A-Fa-f.\- ]{8,}")
+COLUMN_MIN_VALID = 0.35
+MESSENGER_DOMAINS = ("s.whatsapp.net", "g.us", "lid", "broadcast", "newsletter", "c.us")
+URL = re.compile(r"(?i)^(https?://|android-app://)[^\s]{3,}$")
+PACKAGE = re.compile(r"^[a-zA-Z][\w]*(\.[\w]+){1,8}$")
+MAC = re.compile(r"(?i)^([0-9a-f]{2}[:-]){5}[0-9a-f]{2}$")
+MESSAGE_NOISE = re.compile(r"^\s*[\[{<]|^[\w.-]+=|^(content|file)://", re.I)
+PLAUSIBLE_YEARS = ("2000", "2036")
+WEBKIT_RANGE = (1.1e16, 1.5e16)
+TIME_COLUMN = re.compile(r"(?i)date|time|timestamp|(^|_)(ts|at)$|created|modified|received|sent")
+EMBEDDED_COORDS = re.compile(
+    r'(?i)"?\b(?:lat|latitude)"?\s*[:=]\s*"?(-?\d{1,2}\.\d{3,})"?\s*[,;&]?\s*"?\b(?:lng|lon|long|longitude)"?\s*[:=]\s*"?(-?\d{1,3}\.\d{3,})')
 
 
 @dataclass(frozen=True)
@@ -61,10 +74,6 @@ def clean_text(value, limit=300):
     return text[:limit]
 
 
-HEX_LIKE = re.compile(r"(?=.*\d)[0-9A-Fa-f.\- ]{8,}")
-COLUMN_MIN_VALID = 0.35
-
-
 def clean_label(value):
     text = clean_text(value, limit=1000)
     if not text or len(re.findall(r"[^\W\d_]", text)) < 2 or HEX_LIKE.fullmatch(text):
@@ -106,9 +115,6 @@ def clean_phone(value):
     return text if 7 <= len(digits) <= 15 else None
 
 
-MESSENGER_DOMAINS = ("s.whatsapp.net", "g.us", "lid", "broadcast", "newsletter", "c.us")
-
-
 def clean_email(value):
     text = clean_text(value)
     if not text or not EMAIL.fullmatch(text):
@@ -128,12 +134,6 @@ def clean_coordinates(latitude, longitude):
                 return None, None
             return round(scaled_latitude, 7), round(scaled_longitude, 7)
     return None, None
-
-
-URL = re.compile(r"(?i)^(https?://|android-app://)[^\s]{3,}$")
-PACKAGE = re.compile(r"^[a-zA-Z][\w]*(\.[\w]+){1,8}$")
-MAC = re.compile(r"(?i)^([0-9a-f]{2}[:-]){5}[0-9a-f]{2}$")
-MESSAGE_NOISE = re.compile(r"^\s*[\[{<]|^[\w.-]+=|^(content|file)://", re.I)
 
 
 def clean_short(value):
@@ -183,10 +183,6 @@ def clean_path(value):
     return text if text and (re.search(r"/|\.[A-Za-z0-9]{2,5}$", text)) and not URL.fullmatch(text) else None
 
 
-PLAUSIBLE_YEARS = ("2000", "2036")
-WEBKIT_RANGE = (1.1e16, 1.5e16)
-
-
 def clean_time(value):
     if isinstance(value, str) and re.fullmatch(r"\s*-?\d+(\.\d+)?\s*", value):
         value = float(value)
@@ -199,9 +195,6 @@ def clean_time(value):
     else:
         result = to_utc(value)
     return result if result and PLAUSIBLE_YEARS[0] <= result[:4] < PLAUSIBLE_YEARS[1] else None
-
-
-TIME_COLUMN = re.compile(r"(?i)date|time|timestamp|(^|_)(ts|at)$|created|modified|received|sent")
 
 
 def fallback_time(record, skip=None):
@@ -229,10 +222,6 @@ def meaningful(value):
 
 def normalized(text):
     return re.sub(r"\s+", " ", str(text or "")).strip().casefold()
-
-
-EMBEDDED_COORDS = re.compile(
-    r'(?i)"?\b(?:lat|latitude)"?\s*[:=]\s*"?(-?\d{1,2}\.\d{3,})"?\s*[,;&]?\s*"?\b(?:lng|lon|long|longitude)"?\s*[:=]\s*"?(-?\d{1,3}\.\d{3,})')
 
 
 def decoded(value):

@@ -1,6 +1,5 @@
 from dataclasses import dataclass
 
-
 MESSENGERS = {
     "com.android.providers.telephony": "SMS/MMS (system)", "com.google.android.apps.messaging": "Google Messages",
     "com.samsung.android.messaging": "Samsung Messages", "com.whatsapp": "WhatsApp",
@@ -52,6 +51,130 @@ TABLES = {
     "table_catalog": "copy_table, app, db_file, original_table, records INTEGER, columns, kind, "
                      "time_column, oldest_utc, newest_utc, used_in",
 }
+MESSAGE = "messages (time_utc, source, direction, contact, body, type, attachment, artifact)"
+USAGE = "app_usage (time_utc, end_utc, package, event, details, source, artifact)"
+EVENT_CODE = """CASE {col} WHEN 1 THEN 'foreground' WHEN 2 THEN 'background' WHEN 23 THEN 'stopped'
+    WHEN 24 THEN 'destroyed' WHEN 7 THEN 'user interaction' WHEN 8 THEN 'shortcut'
+    WHEN 10 THEN 'notification seen' WHEN 11 THEN 'standby bucket changed' WHEN 12 THEN 'notification'
+    WHEN 15 THEN 'screen on' WHEN 16 THEN 'screen off' WHEN 17 THEN 'keyguard shown'
+    WHEN 18 THEN 'unlocked' WHEN 19 THEN 'foreground service start'
+    WHEN 20 THEN 'foreground service stop' WHEN 26 THEN 'device shutdown'
+    WHEN 27 THEN 'device startup' ELSE 'code ' || {col} END"""
+VIEWS = {
+    "messages_with_attachments": "SELECT * FROM messages WHERE type != 'text'",
+    "transkrypcje_nagran": """
+        SELECT COALESCE(t.file_time_utc, v.file_time_utc) AS czas,
+               t.app, t.name, t.language, t.text, t.translated_text,
+               t.avg_confidence,
+               t.low_conf_segments, t.duration_s, t.model, t.error, t.artifact
+        FROM transcriptions t
+        LEFT JOIN voices v ON v.artifact = t.artifact
+        ORDER BY czas""",
+    "all_records": """
+        SELECT artifact, app, source, 'events' AS stored_in, data FROM events
+        UNION ALL SELECT artifact, app, source, 'settings', json_object(key, value) FROM settings
+        UNION ALL SELECT artifact, app, source, 'app_data', data FROM app_data""",
+    "lokalizacje_istotne": """
+        SELECT time_utc, latitude, longitude, locality, place, source, reliability, artifact
+        FROM locations
+        WHERE reliability IN ('fizyczna', 'aktywność użytkownika')
+        ORDER BY time_utc IS NULL, time_utc""",
+    "os_czasu": """
+        SELECT time_utc, 'location' AS kind,
+               COALESCE(place, locality, round(latitude, 5) || ', ' || round(longitude, 5)) AS detail,
+               source AS extra, artifact
+        FROM locations WHERE time_utc IS NOT NULL AND reliability IN ('fizyczna', 'aktywność użytkownika')
+        UNION ALL
+        SELECT time_utc, 'app', COALESCE(app_name, package), event, artifact
+        FROM app_usage WHERE time_utc IS NOT NULL AND event IN ('foreground', 'launch', 'unlocked')
+        UNION ALL
+        SELECT time_utc, 'device', event, details, artifact
+        FROM app_usage WHERE time_utc IS NOT NULL AND event IN ('screen on', 'device shutdown', 'device startup')
+        UNION ALL
+        SELECT time_utc, 'device', event, details || ' (' || source || ')', artifact
+        FROM device_state WHERE time_utc IS NOT NULL AND event != 'battery level'
+        UNION ALL
+        SELECT time_utc, 'location access', COALESCE(app_name, package),
+               CASE background WHEN 'yes' THEN 'background' ELSE 'foreground' END, artifact
+        FROM permission_access WHERE time_utc IS NOT NULL AND permission = 'LOCATION'
+        UNION ALL
+        SELECT time_utc, 'message', COALESCE(contact_name, contact),
+               direction || CASE WHEN body IS NOT NULL THEN ': ' || substr(body, 1, 80) ELSE '' END, artifact
+        FROM messages WHERE time_utc IS NOT NULL
+        UNION ALL
+        SELECT time_utc, 'call', COALESCE(contact_name, number),
+               direction || CASE WHEN duration_s IS NOT NULL THEN ' (' || duration_s || 's)' ELSE '' END, artifact
+        FROM calls WHERE time_utc IS NOT NULL
+        ORDER BY time_utc""",
+    "kontekst_lokalizacji": """
+        SELECT l.time_utc AS lokalizacja_czas, l.place, l.latitude, l.longitude, l.source,
+               e.time_utc AS zdarzenie_czas, e.kind, e.detail,
+               CAST(round((julianday(e.time_utc) - julianday(l.time_utc)) * 86400) AS INTEGER) AS offset_s,
+               e.artifact
+        FROM locations l
+        JOIN os_czasu e ON e.kind != 'location'
+             AND abs(julianday(e.time_utc) - julianday(l.time_utc)) * 86400 <= 600
+        WHERE l.time_utc IS NOT NULL
+        ORDER BY l.time_utc, e.time_utc""",
+    "ostatnie_slady": """
+        SELECT 'last position (with time)' AS what, MAX(time_utc) AS time_utc,
+               (SELECT COALESCE(place, locality, '') || ' @ ' || round(latitude, 6) || ', ' || round(longitude, 6)
+                       || ' – ' || source
+                FROM locations WHERE time_utc IS NOT NULL ORDER BY time_utc DESC LIMIT 1) AS detail
+        FROM locations
+        UNION ALL SELECT 'last device position (Maps "your location")', MAX(time_utc),
+               (SELECT round(latitude, 6) || ', ' || round(longitude, 6) FROM locations
+                WHERE source LIKE '%device position%' AND time_utc IS NOT NULL ORDER BY time_utc DESC LIMIT 1)
+        FROM locations WHERE source LIKE '%device position%'
+        UNION ALL SELECT 'last unlock', MAX(time_utc), NULL FROM app_usage WHERE event = 'unlocked'
+        UNION ALL SELECT 'last screen on', MAX(time_utc), NULL FROM app_usage WHERE event = 'screen on'
+        UNION ALL SELECT 'last message sent', MAX(time_utc),
+               (SELECT source || ' -> ' || COALESCE(contact_name, contact) || ': ' || substr(body, 1, 60)
+                FROM messages WHERE direction = 'sent' ORDER BY time_utc DESC LIMIT 1)
+        FROM messages WHERE direction = 'sent'
+        UNION ALL SELECT 'last location access by an app', MAX(time_utc),
+               (SELECT package FROM permission_access WHERE permission = 'LOCATION' ORDER BY time_utc DESC LIMIT 1)
+        FROM permission_access WHERE permission = 'LOCATION'
+        UNION ALL SELECT 'last charging start', MAX(time_utc), NULL FROM device_state WHERE event = 'charger connected'
+        UNION ALL SELECT 'last battery reading', MAX(time_utc),
+               (SELECT details FROM device_state WHERE event = 'battery level' ORDER BY time_utc DESC LIMIT 1)
+        FROM device_state WHERE event = 'battery level'
+        UNION ALL SELECT 'last network registration (IMS)', MAX(time_utc), NULL
+        FROM device_state WHERE event LIKE 'network registered%'
+        UNION ALL SELECT 'phone start-ups (boots)', GROUP_CONCAT(time_utc, ' | '), NULL
+        FROM (SELECT time_utc FROM device_state WHERE event = 'phone started' ORDER BY time_utc)""",
+    "sources_detailed": """
+        SELECT REPLACE(z.db_file, RTRIM(z.db_file, REPLACE(z.db_file, '/', '')), '') AS file,
+               z.app, z.original_table,
+               CASE WHEN z.copy_table IS NOT NULL THEN 'copied'
+                    WHEN z.records = 0 THEN 'empty – not copied'
+                    WHEN z.error LIKE '%skipped' THEN z.error
+                    WHEN z.error IS NOT NULL THEN 'read error'
+                    ELSE 'unknown' END AS status,
+               z.records, o.kind, o.time_column, o.oldest_utc, o.newest_utc, o.used_in,
+               z.copy_table, o.columns, z.error,
+               p.size AS file_size_b,
+               EXISTS (SELECT 1 FROM files w WHERE w.path = z.db_file || '-wal') AS has_wal,
+               SUBSTR(z.db_file, LENGTH('{prefix}') + 1) AS path_in_extraction,
+               z.db_file AS full_path
+        FROM sources z
+        LEFT JOIN files p ON p.path = z.db_file
+        LEFT JOIN table_catalog o ON o.copy_table = z.copy_table""",
+    "database_files": """
+        SELECT REPLACE(z.db_file, RTRIM(z.db_file, REPLACE(z.db_file, '/', '')), '') AS file,
+               z.app, p.size AS file_size_b,
+               COUNT(z.copy_table) AS tables_copied,
+               SUM(z.records = 0) AS tables_empty,
+               SUM(z.error LIKE '%skipped') AS tables_skipped,
+               SUM(z.error IS NOT NULL AND z.error NOT LIKE '%skipped') AS errors,
+               COALESCE(SUM(z.records), 0) AS records,
+               GROUP_CONCAT(z.copy_table, ', ') AS copy_tables,
+               GROUP_CONCAT(CASE WHEN z.error NOT LIKE '%skipped' THEN z.error END, '; ') AS error_details,
+               SUBSTR(z.db_file, LENGTH('{prefix}') + 1) AS path_in_extraction,
+               z.db_file AS full_path
+        FROM sources z LEFT JOIN files p ON p.path = z.db_file
+        GROUP BY z.db_file ORDER BY records DESC""",
+}
 
 
 @dataclass(frozen=True)
@@ -69,15 +192,6 @@ class Adapter:
     sql: str
 
 
-MESSAGE = "messages (time_utc, source, direction, contact, body, type, attachment, artifact)"
-USAGE = "app_usage (time_utc, end_utc, package, event, details, source, artifact)"
-EVENT_CODE = """CASE {col} WHEN 1 THEN 'foreground' WHEN 2 THEN 'background' WHEN 23 THEN 'stopped'
-    WHEN 24 THEN 'destroyed' WHEN 7 THEN 'user interaction' WHEN 8 THEN 'shortcut'
-    WHEN 10 THEN 'notification seen' WHEN 11 THEN 'standby bucket changed' WHEN 12 THEN 'notification'
-    WHEN 15 THEN 'screen on' WHEN 16 THEN 'screen off' WHEN 17 THEN 'keyguard shown'
-    WHEN 18 THEN 'unlocked' WHEN 19 THEN 'foreground service start'
-    WHEN 20 THEN 'foreground service stop' WHEN 26 THEN 'device shutdown'
-    WHEN 27 THEN 'device startup' ELSE 'code ' || {col} END"""
 ADAPTERS = [
     Adapter("SMS", MESSAGE, ["mmssms.db"], {"sms": "sms"}, """
         SELECT utc(date), 'SMS', CASE type WHEN 1 THEN 'received' WHEN 2 THEN 'sent' ELSE 'other' END,
@@ -214,118 +328,3 @@ FINAL_ADAPTERS = [
         WHERE locations.artifact = '{l}:' || l.{l_id}"""),
 ]
 
-VIEWS = {
-    "messages_with_attachments": "SELECT * FROM messages WHERE type != 'text'",
-    "transkrypcje_nagran": """
-        SELECT COALESCE(t.file_time_utc, v.file_time_utc) AS czas,
-               t.app, t.name, t.language, t.text, t.translated_text,
-               t.avg_confidence,
-               t.low_conf_segments, t.duration_s, t.model, t.error, t.artifact
-        FROM transcriptions t
-        LEFT JOIN voices v ON v.artifact = t.artifact
-        ORDER BY czas""",
-    "all_records": """
-        SELECT artifact, app, source, 'events' AS stored_in, data FROM events
-        UNION ALL SELECT artifact, app, source, 'settings', json_object(key, value) FROM settings
-        UNION ALL SELECT artifact, app, source, 'app_data', data FROM app_data""",
-    "lokalizacje_istotne": """
-        SELECT time_utc, latitude, longitude, locality, place, source, reliability, artifact
-        FROM locations
-        WHERE reliability IN ('fizyczna', 'aktywność użytkownika')
-        ORDER BY time_utc IS NULL, time_utc""",
-    "os_czasu": """
-        SELECT time_utc, 'location' AS kind,
-               COALESCE(place, locality, round(latitude, 5) || ', ' || round(longitude, 5)) AS detail,
-               source AS extra, artifact
-        FROM locations WHERE time_utc IS NOT NULL AND reliability IN ('fizyczna', 'aktywność użytkownika')
-        UNION ALL
-        SELECT time_utc, 'app', COALESCE(app_name, package), event, artifact
-        FROM app_usage WHERE time_utc IS NOT NULL AND event IN ('foreground', 'launch', 'unlocked')
-        UNION ALL
-        SELECT time_utc, 'device', event, details, artifact
-        FROM app_usage WHERE time_utc IS NOT NULL AND event IN ('screen on', 'device shutdown', 'device startup')
-        UNION ALL
-        SELECT time_utc, 'device', event, details || ' (' || source || ')', artifact
-        FROM device_state WHERE time_utc IS NOT NULL AND event != 'battery level'
-        UNION ALL
-        SELECT time_utc, 'location access', COALESCE(app_name, package),
-               CASE background WHEN 'yes' THEN 'background' ELSE 'foreground' END, artifact
-        FROM permission_access WHERE time_utc IS NOT NULL AND permission = 'LOCATION'
-        UNION ALL
-        SELECT time_utc, 'message', COALESCE(contact_name, contact),
-               direction || CASE WHEN body IS NOT NULL THEN ': ' || substr(body, 1, 80) ELSE '' END, artifact
-        FROM messages WHERE time_utc IS NOT NULL
-        UNION ALL
-        SELECT time_utc, 'call', COALESCE(contact_name, number),
-               direction || CASE WHEN duration_s IS NOT NULL THEN ' (' || duration_s || 's)' ELSE '' END, artifact
-        FROM calls WHERE time_utc IS NOT NULL
-        ORDER BY time_utc""",
-    "kontekst_lokalizacji": """
-        SELECT l.time_utc AS lokalizacja_czas, l.place, l.latitude, l.longitude, l.source,
-               e.time_utc AS zdarzenie_czas, e.kind, e.detail,
-               CAST(round((julianday(e.time_utc) - julianday(l.time_utc)) * 86400) AS INTEGER) AS offset_s,
-               e.artifact
-        FROM locations l
-        JOIN os_czasu e ON e.kind != 'location'
-             AND abs(julianday(e.time_utc) - julianday(l.time_utc)) * 86400 <= 600
-        WHERE l.time_utc IS NOT NULL
-        ORDER BY l.time_utc, e.time_utc""",
-    "ostatnie_slady": """
-        SELECT 'last position (with time)' AS what, MAX(time_utc) AS time_utc,
-               (SELECT COALESCE(place, locality, '') || ' @ ' || round(latitude, 6) || ', ' || round(longitude, 6)
-                       || ' – ' || source
-                FROM locations WHERE time_utc IS NOT NULL ORDER BY time_utc DESC LIMIT 1) AS detail
-        FROM locations
-        UNION ALL SELECT 'last device position (Maps "your location")', MAX(time_utc),
-               (SELECT round(latitude, 6) || ', ' || round(longitude, 6) FROM locations
-                WHERE source LIKE '%device position%' AND time_utc IS NOT NULL ORDER BY time_utc DESC LIMIT 1)
-        FROM locations WHERE source LIKE '%device position%'
-        UNION ALL SELECT 'last unlock', MAX(time_utc), NULL FROM app_usage WHERE event = 'unlocked'
-        UNION ALL SELECT 'last screen on', MAX(time_utc), NULL FROM app_usage WHERE event = 'screen on'
-        UNION ALL SELECT 'last message sent', MAX(time_utc),
-               (SELECT source || ' -> ' || COALESCE(contact_name, contact) || ': ' || substr(body, 1, 60)
-                FROM messages WHERE direction = 'sent' ORDER BY time_utc DESC LIMIT 1)
-        FROM messages WHERE direction = 'sent'
-        UNION ALL SELECT 'last location access by an app', MAX(time_utc),
-               (SELECT package FROM permission_access WHERE permission = 'LOCATION' ORDER BY time_utc DESC LIMIT 1)
-        FROM permission_access WHERE permission = 'LOCATION'
-        UNION ALL SELECT 'last charging start', MAX(time_utc), NULL FROM device_state WHERE event = 'charger connected'
-        UNION ALL SELECT 'last battery reading', MAX(time_utc),
-               (SELECT details FROM device_state WHERE event = 'battery level' ORDER BY time_utc DESC LIMIT 1)
-        FROM device_state WHERE event = 'battery level'
-        UNION ALL SELECT 'last network registration (IMS)', MAX(time_utc), NULL
-        FROM device_state WHERE event LIKE 'network registered%'
-        UNION ALL SELECT 'phone start-ups (boots)', GROUP_CONCAT(time_utc, ' | '), NULL
-        FROM (SELECT time_utc FROM device_state WHERE event = 'phone started' ORDER BY time_utc)""",
-    "sources_detailed": """
-        SELECT REPLACE(z.db_file, RTRIM(z.db_file, REPLACE(z.db_file, '/', '')), '') AS file,
-               z.app, z.original_table,
-               CASE WHEN z.copy_table IS NOT NULL THEN 'copied'
-                    WHEN z.records = 0 THEN 'empty – not copied'
-                    WHEN z.error LIKE '%skipped' THEN z.error
-                    WHEN z.error IS NOT NULL THEN 'read error'
-                    ELSE 'unknown' END AS status,
-               z.records, o.kind, o.time_column, o.oldest_utc, o.newest_utc, o.used_in,
-               z.copy_table, o.columns, z.error,
-               p.size AS file_size_b,
-               EXISTS (SELECT 1 FROM files w WHERE w.path = z.db_file || '-wal') AS has_wal,
-               SUBSTR(z.db_file, LENGTH('{prefix}') + 1) AS path_in_extraction,
-               z.db_file AS full_path
-        FROM sources z
-        LEFT JOIN files p ON p.path = z.db_file
-        LEFT JOIN table_catalog o ON o.copy_table = z.copy_table""",
-    "database_files": """
-        SELECT REPLACE(z.db_file, RTRIM(z.db_file, REPLACE(z.db_file, '/', '')), '') AS file,
-               z.app, p.size AS file_size_b,
-               COUNT(z.copy_table) AS tables_copied,
-               SUM(z.records = 0) AS tables_empty,
-               SUM(z.error LIKE '%skipped') AS tables_skipped,
-               SUM(z.error IS NOT NULL AND z.error NOT LIKE '%skipped') AS errors,
-               COALESCE(SUM(z.records), 0) AS records,
-               GROUP_CONCAT(z.copy_table, ', ') AS copy_tables,
-               GROUP_CONCAT(CASE WHEN z.error NOT LIKE '%skipped' THEN z.error END, '; ') AS error_details,
-               SUBSTR(z.db_file, LENGTH('{prefix}') + 1) AS path_in_extraction,
-               z.db_file AS full_path
-        FROM sources z LEFT JOIN files p ON p.path = z.db_file
-        GROUP BY z.db_file ORDER BY records DESC""",
-}

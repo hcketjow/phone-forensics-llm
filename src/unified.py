@@ -37,6 +37,9 @@ DOMAINS = {
     "poczta": ("time_utc", "konto", "nadawca", "odbiorca", "temat", "tresc"),
     "media": ("time_utc", "nazwa", "sciezka", "typ", "rozmiar", "latitude", "longitude", "opis", "obiekty", "tekst", "tlumaczenie"),
 }
+KINDS = {"browser_history": "odwiedziny", "searches": "wyszukiwanie", "typed_urls": "wpisany adres", "cookies": "ciasteczko", "downloads": "pobranie", "autofill": "autouzupełnianie",
+         "app_usage": "użycie aplikacji", "permission_access": "użycie uprawnienia", "installed_apps": "zainstalowana aplikacja", "routines": "rutyna", "messengers": "komunikator",
+         "aleapp_history": "odwiedziny", "aleapp_searches": "wyszukiwanie", "photos": "zdjęcie", "voices": "nagranie", "media": "plik", "bluetooth_devices": "Bluetooth", "device_info": "informacja", "saved_logins": "zapisany login"}
 
 
 def contact(row):
@@ -120,9 +123,6 @@ AGENT_SOURCES = tuple(
      {**AGENT, **{field.name: field.column for field in domain.output_fields if field.column}})
     for domain in AGENT_DOMAINS.values())
 SOURCES = ADAPTER_SOURCES + AGENT_SOURCES
-KINDS = {"browser_history": "odwiedziny", "searches": "wyszukiwanie", "typed_urls": "wpisany adres", "cookies": "ciasteczko", "downloads": "pobranie", "autofill": "autouzupełnianie",
-         "app_usage": "użycie aplikacji", "permission_access": "użycie uprawnienia", "installed_apps": "zainstalowana aplikacja", "routines": "rutyna", "messengers": "komunikator",
-         "aleapp_history": "odwiedziny", "aleapp_searches": "wyszukiwanie", "photos": "zdjęcie", "voices": "nagranie", "media": "plik", "bluetooth_devices": "Bluetooth", "device_info": "informacja", "saved_logins": "zapisany login"}
 
 
 def sources_for(domain):

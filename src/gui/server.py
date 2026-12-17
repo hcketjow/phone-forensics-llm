@@ -25,6 +25,7 @@ CHAT_HISTORY_TOKENS = 1500
 UPLOADS = {}
 PENDING = {}
 PENDING_LOCK = threading.Lock()
+ID_PATTERN = r"(\d+)"
 
 
 class ApiError(Exception):
@@ -377,7 +378,6 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
 
 
-ID_PATTERN = r"(\d+)"
 ROUTES = [
     (r"/api/cases", "GET", Handler.cases_list),
     (r"/api/cases", "POST", Handler.cases_create),
