@@ -9,13 +9,11 @@ import numpy
 import torch
 from faster_whisper import WhisperModel
 
+from adapters import TABLES
 from config import CONFIDENCE_MIN, NO_SPEECH_MAX, WHISPER_MODEL
 from databases import ensure_column, find_database, resolve_media
 
-TRANSCRIPTIONS = """CREATE TABLE IF NOT EXISTS transcriptions (
-    artifact, path, app, name, language, language_prob REAL, text,
-    avg_confidence REAL, low_conf_segments INTEGER, segments INTEGER,
-    duration_s INTEGER, model, file_time_utc, error, translated_text, translation_model)"""
+TRANSCRIPTIONS = f"CREATE TABLE IF NOT EXISTS transcriptions ({TABLES['transcriptions']})"
 
 
 def decode_audio_array(audio_path, sample_rate=16000):

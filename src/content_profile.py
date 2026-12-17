@@ -1,7 +1,7 @@
-import json
 import re
 
 from agent_fields import EMBEDDED_COORDS, clean_coordinates, clean_email, clean_mac, clean_url, decoded
+from databases import copied_records
 
 PROFILE_RECORDS = 3000
 INTERNATIONAL_PHONE = re.compile(r"^\+\d{10,14}$|^\d{10,14}@s\.whatsapp\.net$")
@@ -21,9 +21,7 @@ def human_text(value):
 
 
 def value_features(column, value):
-    if value is None or isinstance(value, (dict, list)):
-        return set()
-    if isinstance(value, (int, float)):
+    if value is None or isinstance(value, (dict, list, int, float)):
         return set()
     text = decoded(value).strip()
     if not text:
@@ -87,26 +85,6 @@ def forced_domains(profile):
             for feature, columns in profile["columns"].items() if feature in FORCED_DOMAINS}
 
 
-def load_profile_records(database, copy_table, kind):
-    lower_bound, upper_bound = copy_table + ":", copy_table + ";"
-    if kind.startswith("key-value"):
-        merged = {}
-        for key, value in database.execute("SELECT key, value FROM settings WHERE artifact >= ? AND artifact < ?",
-                                           (lower_bound, upper_bound)):
-            if key is not None:
-                merged.setdefault(str(key), value)
-        return [(copy_table, merged)] if merged else []
-    records = []
-    for table in ("events", "app_data"):
-        for artifact, data in database.execute(f"SELECT artifact, data FROM {table} WHERE artifact >= ? AND artifact < ? "
-                                               f"LIMIT {PROFILE_RECORDS}", (lower_bound, upper_bound)):
-            try:
-                records.append((artifact, json.loads(data)))
-            except (TypeError, ValueError):
-                continue
-    return records
-
-
 def profile_catalog(database, tables):
-    return {table["copy_table"]: profile_records(load_profile_records(database, table["copy_table"], table["kind"]))
+    return {table["copy_table"]: profile_records(copied_records(database, table["copy_table"], table["kind"], PROFILE_RECORDS))
             for table in tables}

@@ -1,6 +1,7 @@
 import re
 
-from gui import analysis, clusters, people, records, talks
+from contact_names import number_key
+from gui import analysis, clusters, records, talks
 
 LINKS = re.compile(r"telefon\w* .*(kontakt|komunik|powiaz|zwiaz|lacz|znaj)|powiazan|wspoln\w* (kontakt|numer|znajom)")
 PERSON = re.compile(r"z kim .*(?:kontaktow|mial\w* kontakt|utrzymyw|znal\w* sie)|^(kim|kto to) (jest|byl)|^kto to |jaki (jest |ma )?numer(?! rejestr| konta| buta| domu| pokoju| lini| autobus)|podaj numer(?! rejestr| konta)|co wiadomo o|dane kontaktowe")
@@ -16,7 +17,7 @@ COUNTS = ((r"zdjec|obraz", lambda path: len(records.images(path)), "zdjęcia i o
 
 
 def links(tools):
-    network = clusters.contact_network(tools.phones)
+    network = tools.network()
     names = {phone["id"]: phone["name"] for phone in tools.phones}
     lines = []
     for link in network["direct"]:
@@ -35,7 +36,7 @@ def links(tools):
 def person(entry, tools):
     written, calls = talks.load(tools, "messages"), talks.load(tools, "calls")
     keys = entry["keys"]
-    owned = next((phone["name"] for phone in tools.phones if keys & set(tools.owner_of(phone["name"])["numbers"])), None)
+    owned = next((phone["name"] for phone in tools.phones if keys & tools.own_keys(phone["name"])), None)
     labels = sorted({f"„{label}” w {phone['name']}" for phone in tools.phones for key, info in records.identifiers(phone["db_path"]).items()
                      if key in keys for label in info["labels"] if not clusters.GENERIC_CONTACT_LABEL.match(analysis.strip_pl(label.strip()))})
     lines = [f"{entry['name']}, numer: {', '.join(sorted(keys))}"]
@@ -75,16 +76,16 @@ def contact_rows(phone, tools):
         else:
             unnamed[key] = (sorted(info["raw"]), info["messages"], info["calls"])
     for name, value in records.contacts(phone["db_path"]):
-        if name and not analysis.number_key(value) and not any(name in names for names, *_ in saved.values()) and "@" not in name:
+        if name and not number_key(value) and not any(name in names for names, *_ in saved.values()) and "@" not in name:
             service.add(name)
-    senders = {row["contact"] for row in records.messages(phone["db_path"]) if row["contact"] and not analysis.number_key(row["contact"])}
+    senders = {row["contact"] for row in records.messages(phone["db_path"]) if row["contact"] and not number_key(row["contact"])}
     return saved, unnamed, service, senders
 
 
 def contacts(question, tools):
     codes, parts, people_found, numbers_found = tools.codes_in(question), [], {}, set()
     for phone in tools.phones:
-        if codes and not codes & tools.codes_in(phone["name"]):
+        if not tools.matches_codes(phone["name"], codes):
             continue
         saved, unnamed, service, senders = contact_rows(phone, tools)
         people_found.update({key: names[0] for key, (names, *_) in saved.items()})
@@ -97,18 +98,18 @@ def contacts(question, tools):
         if senders:
             lines.append(f"Nadawcy usługowi SMS i WhatsApp: {', '.join(sorted(senders))}")
         parts.append("\n".join(lines))
-    owners_found = [f"{tools.owner_name(phone['name'])} ({phone['name']})" for phone in tools.phones if not codes or codes & tools.codes_in(phone["name"])]
-    summary = (f"W kontaktach telefonów łącznie ({', '.join(phone['name'] for phone in tools.phones if not codes or codes & tools.codes_in(phone['name']))}) różnych osób: "
+    owners_found = [f"{tools.owner_name(phone['name'])} ({phone['name']})" for phone in tools.phones if tools.matches_codes(phone["name"], codes)]
+    summary = (f"W kontaktach telefonów łącznie ({', '.join(phone['name'] for phone in tools.phones if tools.matches_codes(phone['name'], codes))}) różnych osób: "
                f"{len(people_found)} ({', '.join(sorted(people_found.values())) or 'brak'})\nRóżnych numerów bez nazwy łącznie: {len(numbers_found)}\nUżytkownicy telefonów: {', '.join(owners_found)}")
     return summary + "\n\n" + "\n\n".join(parts) + "\n\nOsoby wymienione tylko z imienia w treści wiadomości nie są kontaktami i tu ich nie ma."
 
 
 def searches(question, tools):
-    codes, persons, parts = tools.codes_in(question), people.mentioned(question, tools.phones, tools.owner_list()), []
+    codes, persons, parts = tools.codes_in(question), tools.mentioned(question), []
     for phone in tools.phones:
-        if codes and not codes & tools.codes_in(phone["name"]):
+        if not tools.matches_codes(phone["name"], codes):
             continue
-        if persons and not any(entry["keys"] & set(tools.owner_of(phone["name"])["numbers"]) for entry in persons):
+        if persons and not any(entry["keys"] & tools.own_keys(phone["name"]) for entry in persons):
             continue
         rows = [(row["aplikacja"] or "przeglądarka", row["time_utc"], row["fraza"]) for row in records.read(phone["db_path"], "przegladanie", "rodzaj = 'wyszukiwanie' AND fraza IS NOT NULL")]
         rows += [("Mapy", row["time_utc"], row["nazwa"]) for row in records.read(phone["db_path"], "miejsca", "zrodlo LIKE '%search history%' AND nazwa IS NOT NULL")]
@@ -124,8 +125,8 @@ def searches(question, tools):
 
 def answer(question, tools):
     plain = analysis.strip_pl(question).strip()
-    end = "\n\n" + talks.BY_CODE.format(zone=tools.timeframe.zone)
-    if CONTACTS.search(plain) and not NOT_CONTACTS.search(plain) and not people.mentioned(question, tools.phones, tools.owner_list()):
+    end = "\n\n" + talks.by_code(tools)
+    if CONTACTS.search(plain) and not NOT_CONTACTS.search(plain) and not tools.mentioned(question):
         return contacts(question, tools) + end
     if len(tools.phones) > 1 and LINKS.search(plain):
         return links(tools) + end
@@ -134,7 +135,7 @@ def answer(question, tools):
         if found:
             return found + end
     if PERSON.search(plain):
-        found = people.mentioned(question, tools.phones, tools.owner_list())
+        found = tools.mentioned(question)
         if found:
             extra = "\n\nRelację poznasz pytaniem „O czym … rozmawiał(a) z …?”." if PERSON.match(plain) else ""
             return "\n\n".join(person(entry, tools) for entry in found) + extra + end
@@ -142,6 +143,6 @@ def answer(question, tools):
         counter = next(((number, label) for pattern, number, label in COUNTS if re.search(pattern, plain)), None)
         if counter:
             codes = tools.codes_in(question)
-            lines = [f"- {phone['name']}: {counter[0](phone['db_path'])}" for phone in tools.phones if not codes or codes & tools.codes_in(phone["name"])]
+            lines = [f"- {phone['name']}: {counter[0](phone['db_path'])}" for phone in tools.phones if tools.matches_codes(phone["name"], codes)]
             return f"{counter[1]} (wszystkie, bez podziału na okres):\n" + "\n".join(lines) + end
     return None

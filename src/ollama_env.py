@@ -46,3 +46,25 @@ def was_truncated(prompt_eval_count, num_ctx_sent, estimated):
 
 def as_messages(system, user):
     return [{"role": "user", "content": f"{system.strip()}\n\n{user}" if system else user}]
+
+
+def gpu_option(num_gpu):
+    return {"num_gpu": num_gpu} if num_gpu is not None else {}
+
+
+def split_batches(items, size_of, max_items, max_size):
+    batches, current, size = [], [], 0
+    for item in items:
+        item_size = size_of(item)
+        if current and (len(current) >= max_items or size + item_size > max_size):
+            batches.append(current)
+            current, size = [], 0
+        current.append(item)
+        size += item_size
+    if current:
+        batches.append(current)
+    return batches
+
+
+def token_batches(items, render, max_items, max_tokens):
+    return split_batches(items, lambda item: estimate_tokens(render(item)), max_items, max_tokens)

@@ -14,3 +14,7 @@ YOLO_WAGI = "yolo26n.pt"
 YOLO_PROG = 0.4
 CAPTION_MODEL = "Salesforce/blip-image-captioning-base"
 CAPTION_MAX_TOKENS = 40
+
+
+def project_path(path):
+    return path if os.path.isabs(path) else os.path.join(PROJECT_DIR, path)

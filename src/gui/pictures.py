@@ -2,8 +2,8 @@ import hashlib
 import os
 import re
 
-from config import PROJECT_DIR
-from gui import analysis, people, records, talks, threats
+from config import project_path
+from gui import analysis, records, talks, threats
 
 WORD = re.compile(r"\bzdjec|fotograf|\bfotk")
 TAKEN = re.compile(r"\b(?:z?robi\w*|wykona\w*)\b")
@@ -27,7 +27,7 @@ def fingerprints(tools):
         for image in records.images(phone["db_path"]):
             path = records.file_path(image)
             try:
-                with open(path if os.path.isabs(path) else os.path.join(PROJECT_DIR, path), "rb") as file:
+                with open(project_path(path), "rb") as file:
                     found[(phone["name"], image["nazwa"])] = hashlib.sha256(file.read()).hexdigest()
             except OSError:
                 continue
@@ -117,13 +117,13 @@ def answer(question, tools):
         return None
     if not sent and not received and not TAKEN.search(plain):
         return None
-    persons, codes = people.mentioned(question, tools.phones, tools.owner_list()), tools.codes_in(question)
-    end = "\n\n" + talks.BY_CODE.format(zone=tools.timeframe.zone)
+    persons, codes = tools.mentioned(question), tools.codes_in(question)
+    end = "\n\n" + talks.by_code(tools)
     if sent or received:
         persons = [person for person in persons if not (codes and person["role"] in ("z", "na"))]
         return exchanged(question, tools, persons, codes, bool(received and not sent)) + end
-    phones = [phone for phone in tools.phones if (not codes or codes & tools.codes_in(phone["name"]))
-              and (not persons or any(person["keys"] & set(tools.owner_of(phone["name"])["numbers"]) for person in persons))]
+    phones = [phone for phone in tools.phones if tools.matches_codes(phone["name"], codes)
+              and (not persons or any(person["keys"] & tools.own_keys(phone["name"]) for person in persons))]
     if not phones:
         return "W sprawie nie ma telefonu tej osoby, więc nie wiadomo, jakie zdjęcia robiła." + end
     return taken(question, tools, phones) + end

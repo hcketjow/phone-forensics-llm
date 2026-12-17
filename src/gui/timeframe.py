@@ -1,12 +1,14 @@
 import os
 import re
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 from functools import lru_cache
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from databases import table_exists
 from geo import device_zone
 from gui import analysis, periods
+from timeutil import TIME_FORMAT, parse_utc
 
 MONTH = r"(?:stycz|lut|marc|kwie|maj|czerw|lip|sierp|wrze|pazdz|listop|grud)"
 HOUR = rf"(?:godz\w*\.? ?)?(\d{{1,2}})(?::(\d{{2}}))?(?!\d|\s*{MONTH}|[./-]\d)"
@@ -19,7 +21,7 @@ DAYPARTS = ((r"\bprzed poludniem\b", 8, 12, "przed południem"), (r"\bpo poludni
 def zone_at(db_path, modified):
     with analysis.open_ro(db_path) as database:
         try:
-            reference = device_zone(database) if analysis.has_table(database, "files") else None
+            reference = device_zone(database) if table_exists(database, "files") else None
             return ZoneInfo(reference["zone"]) if reference else timezone.utc
         except (sqlite3.Error, ZoneInfoNotFoundError, KeyError, ValueError):
             return timezone.utc
@@ -27,6 +29,10 @@ def zone_at(db_path, modified):
 
 def phone_zone(db_path):
     return zone_at(db_path, os.path.getmtime(db_path))
+
+
+def phone_frame(db_path):
+    return Timeframe(phone_zone(db_path))
 
 
 def detect_hours(question):
@@ -52,14 +58,12 @@ class Timeframe:
         self.zone, self.period, self.hours = zone, period, hours
 
     def local(self, time_utc):
-        try:
-            return datetime.strptime(str(time_utc)[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).astimezone(self.zone)
-        except (TypeError, ValueError):
-            return None
+        moment = parse_utc(time_utc)
+        return moment.astimezone(self.zone) if moment else None
 
     def text(self, time_utc):
         moment = self.local(time_utc)
-        return moment.strftime("%Y-%m-%d %H:%M:%S") if moment else "bez czasu"
+        return moment.strftime(TIME_FORMAT) if moment else "bez czasu"
 
     def contains(self, time_utc, period=None):
         period = period or self.period

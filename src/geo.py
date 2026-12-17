@@ -2,10 +2,18 @@ import math
 import os
 import re
 
+try:
+    import reverse_geocoder
+except ImportError:
+    reverse_geocoder = None
+
+from config import PROJECT_DIR
+
 ZONE_TABLES = ("/usr/share/zoneinfo/zone1970.tab", "/usr/share/zoneinfo/zone.tab")
 HOME_RADIUS_KM = 500
 EVIDENCE_RADIUS_KM = 50
 TIMEZONE_PROPERTY = re.compile(rb"persist\.sys\.timezone[\x00-\x1f]{1,4}([A-Za-z_]+(?:/[A-Za-z_+\-]+)+)")
+PROPERTIES_QUERY = "SELECT path FROM files WHERE path LIKE '%/property/persistent_properties'"
 
 
 def haversine_km(lat1, lon1, lat2, lon2):
@@ -13,6 +21,15 @@ def haversine_km(lat1, lon1, lat2, lon2):
     haversine_term = (math.sin((second_latitude - first_latitude) / 2) ** 2
                       + math.cos(first_latitude) * math.cos(second_latitude) * math.sin(math.radians(lon2 - lon1) / 2) ** 2)
     return 6371 * 2 * math.asin(math.sqrt(haversine_term))
+
+
+def locality_names(points):
+    if not points:
+        return []
+    if reverse_geocoder is None:
+        return None
+    return [", ".join(part for part in (place.get("name"), place.get("admin2"), place.get("cc")) if part)
+            for place in reverse_geocoder.search(points, mode=1)]
 
 
 def iso6709(text):
@@ -46,18 +63,22 @@ def zone_reference(zone):
     return None
 
 
+def timezone_in_file(path):
+    try:
+        with open(path, "rb") as properties_file:
+            match = TIMEZONE_PROPERTY.search(properties_file.read())
+    except OSError:
+        return None
+    return match.group(1).decode() if match else None
+
+
 def device_zone(database):
-    project = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for (path,) in database.execute("SELECT path FROM files WHERE path LIKE '%/property/persistent_properties'"):
+    for (path,) in database.execute(PROPERTIES_QUERY):
         if not os.path.isabs(path) and not os.path.exists(path):
-            path = os.path.join(project, path)
-        try:
-            with open(path, "rb") as properties_file:
-                match = TIMEZONE_PROPERTY.search(properties_file.read())
-        except OSError:
-            continue
-        if match:
-            return zone_reference(match.group(1).decode())
+            path = os.path.join(PROJECT_DIR, path)
+        zone = timezone_in_file(path)
+        if zone:
+            return zone_reference(zone)
     return None
 
 

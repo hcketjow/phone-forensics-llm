@@ -6,9 +6,9 @@ from collections import Counter
 
 import requests
 
-from databases import ensure_column, find_database, table_columns
 from config import BIELIK_MODEL, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, OLLAMA_URL
-from ollama_env import request_ctx
+from databases import ensure_column, find_database, table_columns
+from ollama_env import gpu_option, request_ctx
 
 POLISH = set("""i w z na do nie to jest się sie że ze jak co o po za od dla ale czy już juz tak mnie mi ci cię cie tu tam też tez być byc mam masz
 moze może wiem będzie bedzie jestem jesteś jestes dzień dzien dobry cześć czesc proszę prosze dziękuję dziekuje jutro dziś dzis kiedy gdzie twoje
@@ -91,7 +91,7 @@ class Translator:
                         "stream": False,
                         "options": {"temperature": 0.1 if attempt == 1 and not strict else 0.3, "num_ctx": request_ctx(OLLAMA_NUM_CTX),
                                     "num_predict": max(256, len(text)), "repeat_penalty": 1.1,
-                                    **({"num_gpu": self.num_gpu} if self.num_gpu is not None else {})},
+                                    **gpu_option(self.num_gpu)},
                     },
                     timeout=self.timeout,
                 )

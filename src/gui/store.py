@@ -1,8 +1,9 @@
 import os
 import sqlite3
-from datetime import datetime
 
 from config import PROJECT_DIR
+from databases import ensure_column
+from timeutil import now
 
 APP_DIR = os.path.join(PROJECT_DIR, "data", "app")
 STORE_PATH = os.path.join(APP_DIR, "cases.db")
@@ -28,8 +29,16 @@ CREATE TABLE IF NOT EXISTS chat (
 """
 
 
-def now():
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+def app_database(path, schema):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    database = sqlite3.connect(path, timeout=30)
+    database.execute(schema)
+    return database
+
+
+def labeled(phone):
+    phone["relation_label"] = RELATIONS.get(phone["relation"], phone["relation"])
+    return phone
 
 
 class CaseStore:
@@ -42,8 +51,7 @@ class CaseStore:
         database.row_factory = sqlite3.Row
         database.execute("PRAGMA foreign_keys = ON")
         database.executescript(SCHEMA)
-        if "progress" not in {row[1] for row in database.execute("PRAGMA table_info(phones)")}:
-            database.execute("ALTER TABLE phones ADD COLUMN progress REAL DEFAULT 0")
+        ensure_column(database, "phones", "progress", "REAL DEFAULT 0")
         return database
 
     def rows(self, query, *params):
@@ -87,16 +95,11 @@ class CaseStore:
         return case
 
     def list_phones(self, case_id):
-        phones = self.rows("SELECT * FROM phones WHERE case_id = ? ORDER BY id", case_id)
-        for phone in phones:
-            phone["relation_label"] = RELATIONS.get(phone["relation"], phone["relation"])
-        return phones
+        return [labeled(phone) for phone in self.rows("SELECT * FROM phones WHERE case_id = ? ORDER BY id", case_id)]
 
     def get_phone(self, phone_id):
         phone = self.one("SELECT * FROM phones WHERE id = ?", phone_id)
-        if phone:
-            phone["relation_label"] = RELATIONS.get(phone["relation"], phone["relation"])
-        return phone
+        return labeled(phone) if phone else None
 
     def add_phone(self, case_id, name, source_path, extraction_root=None, db_path=None, status="w kolejce"):
         return self.execute("""INSERT INTO phones (case_id, name, source_path, extraction_root, db_path, status, created_at)

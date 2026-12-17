@@ -3,14 +3,15 @@ import json
 import os
 import sqlite3
 from collections import Counter
-from datetime import datetime
 from xml.etree import ElementTree
-from config import PROJECT_DIR
+
 from agent_domains import DOMAINS as AGENT_DOMAINS
+from config import project_path
 from contact_names import lid_numbers, number_key
 from databases import table_columns, table_exists
 from enums import FoundBy
 from text_keys import plain, seconds
+from timeutil import now
 
 RAW = {"events", "app_data", "settings", "files", "sources", "table_catalog", "aleapp_kontrola"}
 DERIVED = {"agent_decisions", "agent_pokrycie", "agent_miejsca", "agent_tozsamosci", "agent_indeks"}
@@ -114,7 +115,6 @@ ADAPTER_SOURCES = (
     ("media", "transcriptions", "whisper", {"file_time_utc": "time_utc", "app": "aplikacja", "name": "nazwa", "path": "sciezka", "text": "tekst",
                                             "translated_text": "tlumaczenie", "artifact": "artifact"}),
 )
-# Tabele agentów LLM: mapowanie pól na kolumny dane_* wynika z Field.column w agent_domains.py.
 AGENT_SOURCES = tuple(
     (domain.unified_domain or domain.name, domain.table, found_by,
      {**AGENT, **{field.name: field.column for field in domain.output_fields if field.column}})
@@ -123,6 +123,14 @@ SOURCES = ADAPTER_SOURCES + AGENT_SOURCES
 KINDS = {"browser_history": "odwiedziny", "searches": "wyszukiwanie", "typed_urls": "wpisany adres", "cookies": "ciasteczko", "downloads": "pobranie", "autofill": "autouzupełnianie",
          "app_usage": "użycie aplikacji", "permission_access": "użycie uprawnienia", "installed_apps": "zainstalowana aplikacja", "routines": "rutyna", "messengers": "komunikator",
          "aleapp_history": "odwiedziny", "aleapp_searches": "wyszukiwanie", "photos": "zdjęcie", "voices": "nagranie", "media": "plik", "bluetooth_devices": "Bluetooth", "device_info": "informacja", "saved_logins": "zapisany login"}
+
+
+def sources_for(domain):
+    return [entry for entry in SOURCES if entry[0] == domain]
+
+
+def resolved(value, row):
+    return value(row) if callable(value) else value
 
 
 def filled(value):
@@ -149,16 +157,15 @@ def pair_key(domain, table, values):
 
 def load(database, domain):
     records, by_artifact, origins, pairs = [], {}, [], {}
-    adapter_tables = [entry for entry in SOURCES if entry[0] == domain]
-    for _, table, method, mapping in adapter_tables:
+    for _, table, method, mapping in sources_for(domain):
         if not table_exists(database, table):
             continue
         names = table_columns(database, table)
         agent = table.startswith("agent_")
         for rowid, *values in database.execute(f"SELECT rowid, * FROM {table} ORDER BY rowid"):
             row = dict(zip(names, values))
-            targets = mapping(row) if callable(mapping) else mapping
-            used = method(row) if callable(method) else method
+            targets = resolved(mapping, row)
+            used = resolved(method, row)
             artifact = row.get("artifact")
             record = by_artifact.get(artifact) if filled(artifact) else None
             if table.startswith("aleapp_"):
@@ -202,7 +209,7 @@ def whatsapp_preferences(database):
     row = database.execute("SELECT db_file FROM table_catalog WHERE app = 'com.whatsapp' AND db_file LIKE '%/databases/%' LIMIT 1").fetchone() if table_exists(database, "table_catalog") else None
     if not row:
         return
-    path = row[0] if os.path.isabs(row[0]) else os.path.join(PROJECT_DIR, row[0])
+    path = project_path(row[0])
     folder = os.path.join(os.path.dirname(os.path.dirname(path)), "shared_prefs")
     for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
         if name.endswith(".xml"):
@@ -276,7 +283,7 @@ def thread_snippet(lids):
 def control(database, domain):
     names = table_columns(database, f"dane_{domain}")
     results = []
-    for _, table, method, mapping in [entry for entry in SOURCES if entry[0] == domain and table_exists(database, entry[1])]:
+    for _, table, method, mapping in [entry for entry in sources_for(domain) if table_exists(database, entry[1])]:
         columns = table_columns(database, table)
         links = dict(database.execute(f"SELECT wiersz, rekord_id FROM {ORIGINS} WHERE domena = ? AND tabela = ?", (domain, table)))
         rows = missing_rows = cells = missing_cells = 0
@@ -292,7 +299,7 @@ def control(database, domain):
                 missing_rows += 1
                 continue
             record, details = cache[target_id]
-            targets = mapping(row) if callable(mapping) else mapping
+            targets = resolved(mapping, row)
             rests = details.get(table, [])
             for column, value in row.items():
                 if not filled(value):
@@ -371,7 +378,7 @@ def build(database_path):
                 report += control(database, domain)
             database.execute(f"DROP TABLE IF EXISTS {CONTROL}")
             database.execute(f"CREATE TABLE {CONTROL} (sprawdzono, domena, tabela, wiersze INTEGER, brak_wierszy INTEGER, wartosci INTEGER, brak_wartosci INTEGER)")
-            checked = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            checked = now()
             database.executemany(f"INSERT INTO {CONTROL} VALUES (?, ?, ?, ?, ?, ?, ?)", [(checked, *row) for row in report])
             lost = sum(row[3] + row[5] for row in report)
             if lost or unknown:

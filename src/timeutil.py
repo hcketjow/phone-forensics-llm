@@ -1,5 +1,23 @@
 from datetime import datetime, timezone
 
+TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+WEBKIT_EPOCH_OFFSET_S = 11644473600
+
+
+def now():
+    return datetime.now().strftime(TIME_FORMAT)
+
+
+def format_utc(timestamp):
+    return datetime.fromtimestamp(timestamp, timezone.utc).strftime(TIME_FORMAT)
+
+
+def parse_utc(time_utc):
+    try:
+        return datetime.strptime(str(time_utc)[:19], TIME_FORMAT).replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
 
 def to_utc(value):
     if value is None or value == "":
@@ -24,10 +42,7 @@ def to_utc(value):
                 result = result.astimezone(timezone.utc)
     except (TypeError, ValueError, OverflowError, OSError):
         return None
-    return result.strftime("%Y-%m-%d %H:%M:%S")
-
-
-WEBKIT_EPOCH_OFFSET_S = 11644473600
+    return result.strftime(TIME_FORMAT)
 
 
 def webkit_to_utc(value):

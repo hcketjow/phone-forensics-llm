@@ -5,10 +5,10 @@ import re
 import shutil
 import sqlite3
 import subprocess
-from datetime import datetime, timezone
 
 from contact_names import lid_numbers, number_key
 from databases import table_exists
+from timeutil import format_utc
 
 REPORT, LAVA = "aleapp", "_lava_artifacts.db"
 TIMEOUT_S = 3600
@@ -40,7 +40,7 @@ def utc(value):
     if value is None:
         return None
     if re.fullmatch(r"\d{10}", str(value)):
-        return datetime.fromtimestamp(int(value), timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        return format_utc(int(value))
     match = re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", str(value))
     return match.group(0) if match else None
 

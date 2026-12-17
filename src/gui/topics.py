@@ -2,17 +2,17 @@ import hashlib
 import json
 import math
 import os
-import sqlite3
 import threading
 from collections import Counter
 
 from sklearn.cluster import KMeans
 
-from config import BIELIK_MODEL
 from agents import OllamaJSON
+from config import BIELIK_MODEL
 from gui import analysis, embeddings, tabs
-from gui.store import APP_DIR, now
-from gui.timeframe import Timeframe, phone_zone
+from gui.store import APP_DIR, app_database
+from gui.timeframe import phone_frame
+from timeutil import now
 
 CACHE_PATH = os.path.join(APP_DIR, "topics.db")
 MIN_TEXTS = 6
@@ -23,11 +23,8 @@ _lock = threading.Lock()
 
 
 def _cache():
-    os.makedirs(APP_DIR, exist_ok=True)
-    database = sqlite3.connect(CACHE_PATH, timeout=30)
-    database.execute("CREATE TABLE IF NOT EXISTS topics (db_path TEXT, signature TEXT, data TEXT, created TEXT, "
-                     "PRIMARY KEY (db_path, signature))")
-    return database
+    return app_database(CACHE_PATH, "CREATE TABLE IF NOT EXISTS topics (db_path TEXT, signature TEXT, data TEXT, created TEXT, "
+                                    "PRIMARY KEY (db_path, signature))")
 
 
 def signature(items):
@@ -48,7 +45,7 @@ def cached(phone):
 
 
 def with_local_times(db_path, data):
-    frame = Timeframe(phone_zone(db_path))
+    frame = phone_frame(db_path)
     for topic in data["topics"]:
         topic.update(first=frame.text(topic["first_utc"]), last=frame.text(topic["last_utc"]))
         tabs.local_times(db_path, topic["texts"])

@@ -1,10 +1,13 @@
 import re
 from collections import Counter
+
 import numpy
 from sklearn.cluster import DBSCAN
+
+from contact_names import number_key
 from geo import haversine_km
 from gui import analysis, owners, records, tabs
-from gui.timeframe import Timeframe, phone_zone
+from gui.timeframe import phone_frame
 from text_keys import seconds
 
 CLUSTER_RADIUS_KM = 0.15
@@ -12,14 +15,18 @@ SHARED_RADIUS_KM = 0.3
 DAYPARTS = (("noc", 0, 6), ("rano", 6, 12), ("popołudnie", 12, 18), ("wieczór", 18, 24))
 GENERIC_NAMES = {"twoja lokalizacja", "your location", "moja lokalizacja", "ostatnia znana pozycja gps (last known fix)",
                  "pozycja", "odrzucone trafienie dekodera"}
+SERVICE_LABEL = re.compile(r"(?i)obslug|poczta g|voicemail|informacj|roaming|telekonferenc|infolini|doladow|serwis|"
+                           r"operator|customer|biuro|centrum|pomoc|support|alert|rcb|^(play|plus|orange|t-mobile|heyah|virgin)\b")
+DIRECT_WINDOW_S = 600
+GENERIC_CONTACT_LABEL = re.compile(r"(?i)^(komorka|telefon|mobile|cell|dom|home|praca|work|inny|other|glowny|main|faks|fax)$")
+MIN_DIRECT_TEXT = 6
 
 
 def location_clusters(db_path):
     points = [point for point in tabs.locations(db_path) if point.get("latitude") is not None]
     if not points:
         return {"zone": None, "clusters": []}
-    zone = phone_zone(db_path)
-    frame = Timeframe(zone)
+    frame = phone_frame(db_path)
     coords = numpy.radians([[point["latitude"], point["longitude"]] for point in points])
     labels = DBSCAN(eps=CLUSTER_RADIUS_KM / 6371.0, min_samples=1, metric="haversine",
                     algorithm="ball_tree").fit_predict(coords)
@@ -54,7 +61,7 @@ def location_clusters(db_path):
         cluster["id"] = number
         cluster["label"] = cluster["name"] or (f"{cluster['generic']} ({cluster['latitude']:.4f}, {cluster['longitude']:.4f})" if cluster.get("generic")
                                    else f"skupisko {number} ({cluster['latitude']:.4f}, {cluster['longitude']:.4f})")
-    return {"zone": getattr(zone, "key", "UTC"), "clusters": clusters}
+    return {"zone": getattr(frame.zone, "key", "UTC"), "clusters": clusters}
 
 
 def shared_clusters(phones):
@@ -76,13 +83,6 @@ def shared_clusters(phones):
     return shared
 
 
-SERVICE_LABEL = re.compile(r"(?i)obslug|poczta g|voicemail|informacj|roaming|telekonferenc|infolini|doladow|serwis|"
-                           r"operator|customer|biuro|centrum|pomoc|support|alert|rcb|^(play|plus|orange|t-mobile|heyah|virgin)\b")
-DIRECT_WINDOW_S = 600
-GENERIC_CONTACT_LABEL = re.compile(r"(?i)^(komorka|telefon|mobile|cell|dom|home|praca|work|inny|other|glowny|main|faks|fax)$")
-MIN_DIRECT_TEXT = 6
-
-
 def service_identifier(info):
     return any(SERVICE_LABEL.search(analysis.strip_pl(label)) for label in info["labels"])
 
@@ -96,7 +96,7 @@ def direct_links(phones):
     rows = {phone["id"]: message_rows(phone["db_path"]) for phone in phones}
     lids = {phone["id"]: records.lids(phone["db_path"]) for phone in phones}
     for index, phone_a in enumerate(phones):
-        frame = Timeframe(phone_zone(phone_a["db_path"]))
+        frame = phone_frame(phone_a["db_path"])
         for phone_b in phones[index + 1:]:
             by_text = {}
             for position, (time_utc, direction, contact, body) in enumerate(rows[phone_b["id"]]):
@@ -117,7 +117,7 @@ def direct_links(phones):
                 used.add(position)
                 matches.append({"time": frame.text(time_utc), "text": str(body)[:120], "from": phone_a["name"] if direction == "sent" else phone_b["name"]})
                 for counter, value, phone in ((numbers_a, contact, phone_a), (numbers_b, other_contact, phone_b)):
-                    key = analysis.number_key(value, lids[phone["id"]])
+                    key = number_key(value, lids[phone["id"]])
                     if key:
                         counter[key] += 1
             if matches:

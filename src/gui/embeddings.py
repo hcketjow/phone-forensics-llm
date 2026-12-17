@@ -1,12 +1,11 @@
 import hashlib
 import os
-import sqlite3
 import threading
 
 import numpy
 import requests
 
-from gui.store import APP_DIR
+from gui.store import APP_DIR, app_database
 
 EMBED_MODEL = "bge-m3"
 EMBED_BATCH = 32
@@ -39,10 +38,7 @@ class EmbeddingCache:
         self.lock = threading.Lock()
 
     def connect(self):
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        database = sqlite3.connect(self.path, timeout=30)
-        database.execute("CREATE TABLE IF NOT EXISTS emb (hash TEXT PRIMARY KEY, dim INTEGER, vec BLOB)")
-        return database
+        return app_database(self.path, "CREATE TABLE IF NOT EXISTS emb (hash TEXT PRIMARY KEY, dim INTEGER, vec BLOB)")
 
     def cached_vectors(self, hashes):
         found = {}

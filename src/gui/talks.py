@@ -2,7 +2,7 @@ import re
 
 import requests
 
-from agents import token_batches
+from ollama_env import token_batches
 from contact_names import number_key
 from gui import analysis, people, records
 
@@ -16,6 +16,10 @@ NOT_NAMES = {"whatsapp", "sms", "mms", "utc", "samsung", "telefon", "messenger",
 OUTGOING, INCOMING = ("sent", "outgoing"), ("received", "incoming", "missed", "rejected", "blocked")
 MAX_LIST, SUMMARY_TOKENS, MAX_PARTS, SAME_MESSAGE_S = 100, 2300, 15, 10
 BY_CODE = "Odpowiedź złożona przez kod z danych, bez udziału modelu. Godziny w czasie telefonu ({zone})."
+
+
+def by_code(tools):
+    return BY_CODE.format(zone=tools.timeframe.zone)
 
 
 def load(tools, table):
@@ -71,7 +75,7 @@ def line(record, tools, calls=False):
 
 
 def listing(question, tools, calls):
-    persons = people.mentioned(question, tools.phones, tools.owner_list())
+    persons = tools.mentioned(question)
     plain = analysis.strip_pl(question)
     if re.search(r"miedzy|ze soba|nawzajem|z kim|wymieni", plain):
         for person in persons:
@@ -83,7 +87,7 @@ def listing(question, tools, calls):
     scope = ", ".join(person["name"] for person in persons)
     title = f"{'Połączenia w rejestrze telefonów' if calls else 'Wiadomości'}{': ' + scope if scope else ''}{tools.timeframe.describe()} – razem {len(chosen)}"
     if not chosen:
-        return f"{title}. W danych nie znalazłem pasujących wpisów.\n\n{BY_CODE.format(zone=tools.timeframe.zone)}"
+        return f"{title}. W danych nie znalazłem pasujących wpisów.\n\n{by_code(tools)}"
     senders = {}
     for record in chosen:
         pair = f"{record['sender'][1]} → {record['receiver'][1]}"
@@ -94,11 +98,11 @@ def listing(question, tools, calls):
         if len(chosen) > MAX_LIST:
             parts.append(f"Pokazano {MAX_LIST} najwcześniejszych z {len(chosen)}. Podaj dzień, porę dnia albo osobę, aby zobaczyć resztę.")
     note = "Rozmowy głosowe w komunikatorach mogą być poza rejestrem. To samo połączenie może być w dwóch telefonach. " if calls else ""
-    return "\n\n".join(parts) + "\n\n" + note + BY_CODE.format(zone=tools.timeframe.zone)
+    return "\n\n".join(parts) + "\n\n" + note + by_code(tools)
 
 
 def summary(question, tools, ask_model, emit):
-    persons = people.mentioned(question, tools.phones, tools.owner_list())
+    persons = tools.mentioned(question)
     if not persons and not tools.timeframe.period:
         return None
     chosen = [record for record in select(load(tools, "messages"), persons, tools, roles=False) if record["body"]]
@@ -137,7 +141,7 @@ def summary(question, tools, ask_model, emit):
 
 
 def unknown_names(question, tools):
-    known = people.known_people(tools.phones, tools.owner_list())
+    known = tools.known_people()
     parts = [part for names in known.values() for name in names for part in people.NAME_WORD.findall(name)]
     words = re.findall(r"(?<!^)(?<![.?!] )\b[A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż]{2,}", question.strip())
     words += [word for word in people.NAME_WORD.findall(question) if people.RELATION.match(analysis.strip_pl(word)) or any(kin.match(analysis.strip_pl(word)) for kin in people.KIN)]

@@ -1,8 +1,9 @@
 import argparse
 import sqlite3
-from datetime import datetime
+
 from enums import FoundBy
 from text_keys import phone_key, plain
+from timeutil import now
 
 COVERAGE_TABLE = "agent_pokrycie"
 
@@ -78,7 +79,7 @@ def coverage(database_path):
         database.execute(f"DROP TABLE IF EXISTS {COVERAGE_TABLE}")
         database.execute(f"""CREATE TABLE {COVERAGE_TABLE} (checked_at, area, adapter_values INTEGER, found_by_agents INTEGER,
             percent REAL, only_agents INTEGER)""")
-        checked_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        checked_at = now()
         database.executemany(f"INSERT INTO {COVERAGE_TABLE} VALUES (?, ?, ?, ?, ?, ?)", [(checked_at, *row) for row in rows])
         database.commit()
     finally:

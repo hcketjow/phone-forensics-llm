@@ -1196,7 +1196,7 @@ function answerHtml(text) {
     const line = raw.trim();
     const source = line.match(/^#(\d+) (.*)$/);
     if (!line || /^Źródła( \(dosłownie z bazy\))?:$/.test(line)) return;
-    if (line.startsWith(IMAGE_MARK)) { try { pictures.push(JSON.parse(line.slice(IMAGE_MARK.length))); } catch (error) { /* uszkodzony znacznik */ } return; }
+    if (line.startsWith(IMAGE_MARK)) { try { pictures.push(JSON.parse(line.slice(IMAGE_MARK.length))); } catch { } return; }
     if (source) { sources.push(`<li id="source-${source[1]}" data-source="${source[1]}"><span class="source-chip static">${source[1]}</span><span>${inlineHtml(source[2].replace(/^- /, ""))}</span></li>`); return; }
     if (/Odpowiedź złożona przez kod|Zdania napisał Bielik|Streszczenie napisał model|kategorię przypisał Bielik|Przeszukano cały indeks|^Usunięto \d+ zdań|^Literówki odczytano|Godziny w czasie telefonu/.test(line)) { notes.push(line); return; }
     if (line.startsWith("· ")) { found.push(`- ${line.slice(2)}`); return; }

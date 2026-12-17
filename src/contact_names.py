@@ -1,7 +1,6 @@
-import json
 import re
 
-from databases import table_exists
+from databases import json_records, table_exists
 
 
 def number_key(text, lids=None):
@@ -14,13 +13,8 @@ def number_key(text, lids=None):
 
 def copied_rows(database, prefix):
     for table in ("app_data", "events"):
-        if not table_exists(database, table):
-            continue
-        for row in database.execute(f"SELECT data FROM {table} WHERE artifact >= ? AND artifact < ?", (prefix + ":", prefix + ";")):
-            try:
-                yield json.loads(row[0])
-            except (TypeError, ValueError):
-                continue
+        if table_exists(database, table):
+            yield from (record for _, record in json_records(database, table, prefix))
 
 
 def lid_numbers(database):

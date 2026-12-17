@@ -1,15 +1,14 @@
 import hashlib
 import os
 import re
-import sqlite3
 
 import requests
 
 from agent_fields import normalized
-from agents import system_sender, token_batches
-from gui import analysis, people, talks
-from gui import records as records_module
-from gui.store import APP_DIR
+from gui import analysis, people, records, talks
+from gui.store import APP_DIR, app_database
+from ollama_env import token_batches
+from text_keys import system_sender
 
 QUESTION = re.compile(r"\bgroz[iy]\w*|\bgrozb\w*|zastrasz\w*|szanta\w*|\bneka\w*|obelg\w*|obraza\w*|wyzywa\w*|wulgar\w*|przemoc\w*")
 LEXICON = re.compile(r"\bzabij\w*|\bzajeb\w*|\bpozalujesz|\bdopadne|\bpobije|\bpolamie|\budusz|\bzniszcze ci\w*|\bspale ci\w*|poderzn\w*"
@@ -18,16 +17,14 @@ KINDS = {"groźba": "zapowiedź krzywdy: śmierci, pobicia, zniszczenia, zemsty"
          "nacisk": "zastraszanie, żądanie pod presją, szantaż, uporczywe narzucanie się",
          "obelga": "wyzwiska lub poniżanie drugiej osoby",
          "brak": "zwykła wiadomość, także żart, ciekawostka, troska lub opowieść o kimś innym"}
+DEFINITIONS = "\n".join(f"- {kind}: {meaning}" for kind, meaning in KINDS.items())
 TITLES = {"groźba": "GROŹBY", "nacisk": "NACISK I ZASTRASZANIE", "obelga": "OBELGI"}
 CACHE_PATH, VERSION, BATCH_ITEMS, BATCH_TOKENS = os.path.join(APP_DIR, "assessments.db"), "2", 20, 2200
 CONTEXT_MESSAGES = 3
 
 
 def cache():
-    os.makedirs(APP_DIR, exist_ok=True)
-    database = sqlite3.connect(CACHE_PATH, timeout=30)
-    database.execute("CREATE TABLE IF NOT EXISTS assessment (hash TEXT PRIMARY KEY, kind TEXT)")
-    return database
+    return app_database(CACHE_PATH, "CREATE TABLE IF NOT EXISTS assessment (hash TEXT PRIMARY KEY, kind TEXT)")
 
 
 def text_hash(record):
@@ -41,7 +38,7 @@ def readable(text):
     return len(real) >= 4 and len(real) / len(words) >= 0.4
 
 
-def records(tools):
+def rated_texts(tools):
     found, skipped = [], 0
     for record in talks.load(tools, "messages"):
         if not record["body"]:
@@ -50,8 +47,8 @@ def records(tools):
             skipped += 1
             continue
         found.append(record)
-    for item in records_module.texts(tools.phones):
-        if (item["kind"] == "nagranie" or readable(item["text"])):
+    for item in records.texts(tools.phones):
+        if item["kind"] == "nagranie" or readable(item["text"]):
             unknown = (f"{item['kind']}:{item['who']}", f"autor nieustalony ({item['kind']}: {item['who']})")
             found.append({**item, "body": item["text"], "sender": unknown, "receiver": ("", tools.owner_name(item["phone"])),
                           "phones": [item["phone"]], "attachment": None})
@@ -85,12 +82,11 @@ def first_look(items, ask_model, emit):
     waiting = sorted((item for item in items if text_hash(item) not in kinds),
                      key=lambda item: (tuple(sorted((item["sender"][0], item["receiver"][0]))), item["time_utc"] or ""))
     batches = token_batches(waiting, render, BATCH_ITEMS, BATCH_TOKENS)
-    definitions = "\n".join(f"- {kind}: {meaning}" for kind, meaning in KINDS.items())
     for number, batch in enumerate(batches, 1):
         emit(status=f"Bielik ocenia każdą wiadomość: partia {number}/{len(batches)} (wynik zostanie zapamiętany)…")
         names = [f"t{index}" for index in range(1, len(batch) + 1)]
         schema = {"type": "object", "required": names, "properties": {name: {"type": "string", "enum": list(KINDS)} for name in names}}
-        prompt = (f"Oceń każdą wiadomość osobno i przypisz jedną kategorię:\n{definitions}\nAutorem jest osoba przed strzałką.\n\n"
+        prompt = (f"Oceń każdą wiadomość osobno i przypisz jedną kategorię:\n{DEFINITIONS}\nAutorem jest osoba przed strzałką.\n\n"
                   + "\n".join(f"{name}. {render(item)}" for name, item in zip(names, batch)))
         try:
             answer = ask_model(prompt, schema)
@@ -104,7 +100,6 @@ def first_look(items, ask_model, emit):
 
 def second_look(flagged, everything, kinds, ask_model, emit):
     checked = remembered()
-    definitions = "\n".join(f"- {kind}: {meaning}" for kind, meaning in KINDS.items())
     schema = {"type": "object", "required": ["wyjasnienie", "cytat", "kategoria"], "properties": {
         "wyjasnienie": {"type": "string", "maxLength": 200}, "cytat": {"type": "string", "maxLength": 160},
         "kategoria": {"type": "string", "enum": list(KINDS)}}}
@@ -116,7 +111,7 @@ def second_look(flagged, everything, kinds, ask_model, emit):
             talk = [other for other in everything if {other["sender"][0], other["receiver"][0]} == sides
                     and (other["time_utc"] or "") < (item["time_utc"] or "")][-CONTEXT_MESSAGES:]
             before = "\n".join(render(other) for other in talk) or "(brak)"
-            prompt = (f"Oceniasz JEDNĄ wiadomość w sprawie karnej. Kategorie:\n{definitions}\n\nWcześniejsze wiadomości (tylko kontekst):\n{before}\n\n"
+            prompt = (f"Oceniasz JEDNĄ wiadomość w sprawie karnej. Kategorie:\n{DEFINITIONS}\n\nWcześniejsze wiadomości (tylko kontekst):\n{before}\n\n"
                       f"OCENIANA WIADOMOŚĆ:\n{render(item)}\n\nNajpierw wyjaśnij jednym zdaniem, co autor chce powiedzieć odbiorcy. Potem przepisz "
                       "dosłownie fragment ocenianej wiadomości, który jest groźbą, naciskiem lub obelgą (pusty, jeśli go nie ma). Na końcu podaj "
                       "kategorię. Zaproszenie, pytanie, prośba, troska, flirt, żart i relacja o innych osobach to „brak”.")
@@ -138,8 +133,8 @@ def answer(question, tools, ask_model, emit):
     missing = talks.unknown_names(question, tools)
     if missing:
         return f"W kontaktach i rozmowach telefonów w sprawie nie ma osoby o nazwie: {', '.join(missing)}."
-    persons = people.mentioned(question, tools.phones, tools.owner_list())
-    everything, skipped = records(tools)
+    persons = tools.mentioned(question)
+    everything, skipped = rated_texts(tools)
     codes = tools.codes_in(question) if not persons else set()
     items = [record for record in everything if tools.timeframe.contains(record["time_utc"])
              and (not codes or any(codes & tools.codes_in(name) for name in record["phones"]))]

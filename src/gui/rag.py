@@ -8,9 +8,8 @@ from datetime import datetime
 import numpy
 
 from agent_fields import normalized
-from agents import token_batches
 from gui import analysis, embeddings, people, pictures, places, records, talks, threats, traces
-from ollama_env import estimate_tokens
+from ollama_env import estimate_tokens, token_batches
 
 CHUNK_MESSAGES, CHUNK_OVERLAP, CHUNK_GAP_S = 8, 2, 6 * 3600
 TOP_EACH, FUSION, PERSON_BONUS = 40, 60, 0.012
@@ -102,7 +101,7 @@ def other_documents(tools):
                 time_utc, sender = senders.get(key) or (image["time_utc"], None)
                 yield "zdjęcie", [entry(f"{frame.text(time_utc)}: zdjęcie {image['nazwa']} w telefonie {phone['name']} ({'zrobione aparatem telefonu' if records.camera_image(image) else sender or 'nadawca i autor nieustaleni'}), opis automatyczny: "
                                         f"{description}" + (f"; obiekty: {image['obiekty']}" if image["obiekty"] else ""), time_utc)]
-        rows, _ = places.load(tools, phone)
+        rows, _ = places.load(phone)
         for row in places.distinct([row for row in rows if row["category"] in places.TITLES]):
             yield "miejsce", [entry(f"{places.SHORT[row['category']]}, telefon {phone['name']} ({owner}): {places.line(row, tools)[2:]}", row["time_utc"], keys)]
         for label, rows in (("odwiedzona strona", records.read(phone["db_path"], "przegladanie", "rodzaj = 'odwiedziny'")),
@@ -110,7 +109,7 @@ def other_documents(tools):
                             ("wpisany adres", records.read(phone["db_path"], "przegladanie", "rodzaj = 'wpisany adres'")),
                             ("wydarzenie w kalendarzu", records.read(phone["db_path"], "kalendarz")),
                             ("zdarzenie urządzenia", records.read(phone["db_path"], "urzadzenie", DEVICE_EVENTS))):
-            for text in dict.fromkeys(describe(label, row, phone, owner, frame) for row in rows):
+            for text in dict.fromkeys(describe(label, row) for row in rows):
                 if text[1].strip():
                     yield label, [entry(f"{frame.text(text[0])}: {label}, telefon {phone['name']} ({owner}): {analysis.clip(text[1], 300)}", text[0], keys)]
         for row in records.read(phone["db_path"], "urzadzenie", "rodzaj = 'Bluetooth' AND mac LIKE '__:__:__:__:__:__'"):
@@ -130,7 +129,7 @@ def other_documents(tools):
                                              + ", ".join(f"{name} ({number})" for name, number in top), first, keys)]
 
 
-def describe(label, row, phone, owner, frame):
+def describe(label, row):
     columns = {"odwiedzona strona": ("tytul", "url"), "wyszukiwana fraza": ("fraza",), "wpisany adres": ("fraza", "url"),
                "wydarzenie w kalendarzu": ("tytul", "miejsce", "opis"), "zdarzenie urządzenia": ("zdarzenie", "opis")}[label]
     return row["time_utc"], " ".join(str(row[column]) for column in columns if row[column])
@@ -197,7 +196,7 @@ def search(question, tools, emit):
                                                         (" OR ".join(terms),)) if row[0] - 1 in permitted]
         for rank, number in enumerate(hits[:TOP_EACH]):
             ranks[number] = ranks.get(number, 0) + 1 / (FUSION + rank)
-    for person in people.mentioned(question, tools.phones, tools.owner_list()):
+    for person in tools.mentioned(question):
         for number in ranks:
             if person["keys"] & index.documents[number]["keys"]:
                 ranks[number] += PERSON_BONUS
@@ -304,7 +303,7 @@ def reason_to_reject(text, item, tools, known, scope):
 
 
 def checked(result, numbered, tools, scope=None, question=None):
-    kept, rejected, known = [], [], people.known_people(tools.phones, tools.owner_list())
+    kept, rejected, known = [], [], tools.known_people()
     for sentence in result.get("zdania", []):
         item = numbered.get(sentence.get("zrodlo"))
         if item is None or not quoted(sentence.get("cytat"), item):

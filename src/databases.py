@@ -1,4 +1,5 @@
 import glob
+import json
 import os
 from datetime import datetime
 
@@ -10,7 +11,6 @@ FTS_SUFFIXES = ("_content", "_segments", "_segdir", "_docsize", "_stat", "_data"
 def newest_db(results_dir=RESULTS_DIR) -> str | None:
     paths = sorted(glob.glob(os.path.join(results_dir, "*", "data.db")), key=os.path.getmtime)
     return (paths or [None])[-1]
-
 
 
 def new_run_directory(results, name):
@@ -57,3 +57,31 @@ def table_columns(database, name):
 def ensure_column(database, table, column, kind="TEXT"):
     if column not in table_columns(database, table):
         database.execute(f'ALTER TABLE "{table}" ADD COLUMN {column} {kind}')
+
+
+def table_source(db_file, original_table):
+    return f"{os.path.basename(db_file)} / {original_table}"
+
+
+def artifact_range(copy_table):
+    return copy_table + ":", copy_table + ";"
+
+
+def json_records(database, table, copy_table, limit=None):
+    query = f"SELECT artifact, data FROM {table} WHERE artifact >= ? AND artifact < ?" + (f" LIMIT {limit}" if limit else "")
+    for artifact, data in database.execute(query, artifact_range(copy_table)):
+        try:
+            yield artifact, json.loads(data)
+        except (TypeError, ValueError):
+            continue
+
+
+def copied_records(database, copy_table, kind, limit=None):
+    if kind.startswith("key-value"):
+        merged = {}
+        for key, value in database.execute("SELECT key, value FROM settings WHERE artifact >= ? AND artifact < ?",
+                                           artifact_range(copy_table)):
+            if key is not None:
+                merged.setdefault(str(key), value)
+        return [(copy_table, merged)] if merged else []
+    return [record for table in ("events", "app_data") for record in json_records(database, table, copy_table, limit)]

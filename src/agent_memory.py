@@ -3,11 +3,11 @@ import hashlib
 import json
 import os
 import sqlite3
-from datetime import datetime
 
-from config import PROJECT_DIR
 from agent_domains import DOMAINS
+from config import PROJECT_DIR
 from enums import Stage
+from timeutil import now
 
 MEMORY_PATH = os.path.join(PROJECT_DIR, "data", "agent_memory.db")
 SCHEMA = """
@@ -23,10 +23,6 @@ CREATE TABLE IF NOT EXISTS verification (signature TEXT, domain TEXT, kind TEXT,
 def signature(table):
     text = "|".join(str(table.get(key) or "") for key in ("app", "original_table", "columns", "kind"))
     return hashlib.sha1(text.encode("utf-8")).hexdigest()
-
-
-def now():
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
 class AgentMemory:

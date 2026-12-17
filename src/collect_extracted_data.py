@@ -14,22 +14,19 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import av
 import av.error
 import magic
-try:
-    import reverse_geocoder
-except ImportError:
-    reverse_geocoder = None
 
+import geo
 from adapters import ADAPTERS, APP_NAMES, FINAL_ADAPTERS, MESSENGERS, OptionalTable, TABLES, VIEWS
 from config import RESULTS_DIR
-from databases import FTS_SUFFIXES, new_run_directory
+from contact_names import assign_contact_names
+from databases import FTS_SUFFIXES, new_run_directory, table_source
 from file_artifacts import (
     TOKEN, cluster_times, image_gps, ims_log_events, maps_cache_points, maps_route_points,
     maps_storage_points, mtk_last_fix, service_start_times, video_gps,
 )
-from contact_names import assign_contact_names
 from file_times import correct_file_times
 from geo import plausible_point, zone_reference
-from timeutil import to_utc, webkit_to_utc
+from timeutil import TIME_FORMAT, format_utc, to_utc, webkit_to_utc
 from transcription import Transcriber
 from translation import Translator, translate_database
 
@@ -66,6 +63,8 @@ LOCATION_RELIABILITY = (
 )
 MAPS_PACKAGE = "com.google.android.apps.maps"
 MAPS_CACHE_MAX_BYTES = 64 * 1024 * 1024
+LOCATION_INSERT = ("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, raw_time, "
+                   "artifact, place, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
 
 
 def text_or_bytes(raw):
@@ -299,7 +298,7 @@ def media_app(path, app):
 
 def file_mtime_utc(path):
     try:
-        return datetime.fromtimestamp(os.path.getmtime(path), timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        return format_utc(os.path.getmtime(path))
     except OSError:
         return None
 
@@ -359,6 +358,7 @@ class Merger:
         if raw_path:
             self.database.execute("ATTACH DATABASE ? AS raw", (raw_path,))
             self.source_schema = "raw"
+        self._tz = None
         self.database.create_function("utc", 1, to_utc, deterministic=True)
         self.database.create_function("webkit_utc", 1, webkit_to_utc, deterministic=True)
         self.database.execute("CREATE INDEX IF NOT EXISTS files_path ON files (path)")
@@ -415,6 +415,9 @@ class Merger:
                         break
             self._record_ids[copy] = choice
         return self._record_ids[copy]
+
+    def rows(self, copy):
+        return self.database.execute(f'SELECT {self.record_id(copy)}, * FROM {self.source_schema}."{copy}"')
 
     def columns(self, copy):
         return [row[1] for row in self.database.execute(f'PRAGMA {self.source_schema}.table_info("{copy}")')]
@@ -489,9 +492,9 @@ class Merger:
             if kind.startswith("full-text") and not original.lower().endswith("_content"):
                 skipped += records
                 continue
-            source, columns = f"{os.path.basename(db_file)} / {original}", self.columns(copy)
+            source, columns = table_source(db_file, original), self.columns(copy)
             key = next((column for column in columns if column.lower() in ("key", "name")), None)
-            for record_id, *values in self.database.execute(f'SELECT {self.record_id(copy)}, * FROM {self.source_schema}."{copy}"'):
+            for record_id, *values in self.rows(copy):
                 record, artifact = dict(zip(columns, values)), f"{copy}:{record_id}"
                 if kind.startswith("key-value"):
                     rest = {column_name: to_json_value(value) for column_name, value in record.items() if column_name != key}
@@ -613,8 +616,7 @@ class Merger:
                 print(f"  {copy[:45]:45} {len(rows)} records (time from column: {time_col or 'none'})")
 
     def merge_maps_locations(self):
-        insert = ("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, raw_time, "
-                  "artifact, place, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        insert = LOCATION_INSERT
 
         timed_keys = set()
 
@@ -659,7 +661,7 @@ class Merger:
                 "SELECT copy_table FROM sources WHERE copy_table IS NOT NULL AND app = ?",
                 (MAPS_PACKAGE,)).fetchall():
             places_before = len(places)
-            for record_id, *values in self.database.execute(f'SELECT {self.record_id(copy)}, * FROM {self.source_schema}."{copy}"'):
+            for record_id, *values in self.rows(copy):
                 for value in values:
                     if isinstance(value, bytes) and len(value) > 32:
                         take(value, f"{copy}:{record_id}")
@@ -684,16 +686,16 @@ class Merger:
             print(f"  {'Maps place caches (all)':45} {len(places)} records (unique places)")
 
     def device_timezone(self):
-        if getattr(self, "_tz", None):
+        if self._tz is not None:
             return self._tz
         self._tz = timezone.utc
-        for (path,) in self.database.execute("SELECT path FROM files WHERE path LIKE '%/property/persistent_properties'"):
+        for (path,) in self.database.execute(geo.PROPERTIES_QUERY):
+            name = geo.timezone_in_file(path)
+            if not name:
+                continue
             try:
-                with open(path, "rb") as properties_file:
-                    match = re.search(rb"persist\.sys\.timezone[\x00-\x1f]{1,4}([A-Za-z_]+(?:/[A-Za-z_+\-]+)+)", properties_file.read())
-                if match:
-                    self._tz = ZoneInfo(match.group(1).decode())
-                    break
+                self._tz = ZoneInfo(name)
+                break
             except (OSError, ZoneInfoNotFoundError):
                 continue
         if self._tz is timezone.utc:
@@ -703,10 +705,10 @@ class Merger:
     def local_to_utc(self, local):
         if isinstance(local, str):
             try:
-                local = datetime.strptime(local[:19], "%Y-%m-%d %H:%M:%S")
+                local = datetime.strptime(local[:19], TIME_FORMAT)
             except ValueError:
                 return None
-        return local.replace(tzinfo=self.device_timezone()).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        return local.replace(tzinfo=self.device_timezone()).astimezone(timezone.utc).strftime(TIME_FORMAT)
 
     def merge_maps_routes(self):
         rows, seen = [], set()
@@ -714,7 +716,7 @@ class Merger:
                 "SELECT copy_table, app FROM sources WHERE copy_table IS NOT NULL AND app = ?",
                 (MAPS_PACKAGE,)).fetchall():
             found = 0
-            for record_id, *values in self.database.execute(f'SELECT {self.record_id(copy)}, * FROM {self.source_schema}."{copy}"'):
+            for record_id, *values in self.rows(copy):
                 for value in values:
                     if not isinstance(value, bytes):
                         continue
@@ -736,15 +738,13 @@ class Merger:
                         found += 1
             if found:
                 self.mark_used(copy, "locations")
-        self.database.executemany("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, raw_time, "
-                                  "artifact, place, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        self.database.executemany(LOCATION_INSERT, rows)
         devices = sum(1 for row in rows if "device position" in row[8])
         print(f"  {'route waypoints':45} {len(rows)} records ({devices} device positions, "
               f"{sum(1 for row in rows if 'device position' in row[8] and row[0])} with time)")
 
     def merge_media_gps(self):
-        insert = ("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, raw_time, "
-                  "artifact, place, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        insert = LOCATION_INSERT
         photos = self.database.execute("SELECT taken_utc, file_time_utc, app, name, latitude, longitude, artifact "
                                        "FROM photos WHERE has_gps = 1").fetchall()
         for taken, file_time, app, name, latitude, longitude, artifact in photos:
@@ -773,8 +773,7 @@ class Merger:
         print(f"  {'MediaStore entries with GPS':45} {media}")
 
     def merge_gps_hal_fix(self):
-        insert = ("INSERT INTO locations (time_utc, latitude, longitude, app, time_column, raw_time, "
-                  "artifact, place, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        insert = LOCATION_INSERT
         zone = self.device_timezone()
         reference = zone_reference(str(zone)) if zone is not timezone.utc else None
         evidence = [(latitude, longitude) for latitude, longitude, source in self.database.execute(
@@ -809,7 +808,7 @@ class Merger:
                 repeats.append((rowid,))
             previous = event
         self.database.executemany("DELETE FROM device_state WHERE rowid = ?", repeats)
-        print(f"  {'charging state changes (repeats removed)':45} {repeats and len(repeats) or 0} removed")
+        print(f"  {'charging state changes (repeats removed)':45} {len(repeats)} removed")
         for (path,) in self.database.execute("SELECT path FROM files WHERE path LIKE '%/log/imscr/imscr.log%'").fetchall():
             try:
                 with open(path, encoding="utf-8", errors="replace") as log_file:
@@ -882,18 +881,15 @@ class Merger:
         tiers = self.database.execute("SELECT reliability, COUNT(*) FROM locations GROUP BY reliability").fetchall()
         for tier, count in sorted(tiers, key=lambda entry: -entry[1]):
             print(f"  {tier or 'brak':45} {count}")
-        if reverse_geocoder is None:
+        if geo.reverse_geocoder is None:
             print("  reverse_geocoder not installed - locality skipped (pip install reverse_geocoder)")
             return
         coords = self.database.execute(
             "SELECT rowid, latitude, longitude FROM locations WHERE latitude IS NOT NULL").fetchall()
         if not coords:
             return
-        results = reverse_geocoder.search([(latitude, longitude) for _, latitude, longitude in coords], mode=1)
-        updates = []
-        for (record_id, _, _), place in zip(coords, results):
-            parts = [place.get("name"), place.get("admin2"), place.get("cc")]
-            updates.append((", ".join(part for part in parts if part), record_id))
+        names = geo.locality_names([(latitude, longitude) for _, latitude, longitude in coords])
+        updates = [(name, record_id) for (record_id, _, _), name in zip(coords, names)]
         self.database.executemany("UPDATE locations SET locality = ? WHERE rowid = ?", updates)
         print(f"  {'locality (offline reverse geocoding)':45} {len(updates)}")
 

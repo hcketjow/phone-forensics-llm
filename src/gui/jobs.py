@@ -8,9 +8,10 @@ import threading
 import time
 import zipfile
 
-from config import PROJECT_DIR
-from gui.store import APP_DIR, case_store, now
+from config import PROJECT_DIR, project_path
+from gui.store import APP_DIR, case_store
 from offline_mode import OFFLINE_ENVIRONMENT
+from timeutil import now
 
 EXTRACTIONS_DIR = os.path.join(PROJECT_DIR, "data", "extractions")
 LOG_DIR = os.path.join(APP_DIR, "logs")
@@ -180,13 +181,15 @@ class PipelineQueue:
             uploaded = os.path.realpath(source).startswith(os.path.realpath(EXTRACTIONS_DIR) + os.sep)
             target = (os.path.join(os.path.dirname(source), "rozpakowane") if uploaded
                       else unique_dir(os.path.join(EXTRACTIONS_DIR, safe_name(phone["name"]))))
-            case_store.update_phone(phone_id, status="w kolejce", error=None, stage="czeka w kolejce", progress=0)
-            self.jobs.put(("unpack", phone_id, source, target))
+            self.enqueue(phone_id, "unpack", source, target)
             return
         if not phone["extraction_root"]:
             raise ValueError("ten telefon nie ma folderu ekstrakcji do przetworzenia (dodano gotową bazę)")
+        self.enqueue(phone_id, "pipeline")
+
+    def enqueue(self, phone_id, kind, *arguments):
         case_store.update_phone(phone_id, status="w kolejce", error=None, stage="czeka w kolejce", progress=0)
-        self.jobs.put(("pipeline", phone_id))
+        self.jobs.put((kind, phone_id, *arguments))
 
     def run_pipeline(self, phone_id):
         phone = case_store.get_phone(phone_id)
@@ -207,8 +210,8 @@ class PipelineQueue:
                 if match := RESULT_LINE.search(line):
                     result = match.group(1).strip()
             exit_code = process.wait()
-        if result and not os.path.isabs(result):
-            result = os.path.join(PROJECT_DIR, result)
+        if result:
+            result = project_path(result)
         if exit_code == 0 and result and os.path.exists(result):
             case_store.update_phone(phone_id, status="gotowe", stage="zakończono", progress=100, db_path=result, finished_at=now())
         else:

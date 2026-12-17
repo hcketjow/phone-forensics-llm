@@ -1,19 +1,12 @@
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from databases import table_columns, table_exists
 from geo import device_zone
+from timeutil import TIME_FORMAT, parse_utc
 
-TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 TABLES = ("photos", "voices", "image_analysis", "transcriptions")
 SHIFT_S, TOLERANCE_S, MIN_SAMPLES, MIN_SHARE = 3600, 3, 3, 0.9
-
-
-def parsed(time_utc):
-    try:
-        return datetime.strptime(str(time_utc)[:19], TIME_FORMAT).replace(tzinfo=timezone.utc)
-    except (TypeError, ValueError):
-        return None
 
 
 def is_summer(moment, zone):
@@ -23,10 +16,10 @@ def is_summer(moment, zone):
 def samples(database, zone):
     media = {}
     for path, modified in database.execute("SELECT device_path, modified_utc FROM media WHERE device_path LIKE '/storage/emulated/%' AND modified_utc IS NOT NULL"):
-        media["/media/" + path.removeprefix("/storage/emulated/")] = parsed(modified)
+        media["/media/" + path.removeprefix("/storage/emulated/")] = parse_utc(modified)
     for table in ("photos", "voices"):
         for path, stored in database.execute(f"SELECT path, file_time_utc FROM {table} WHERE path LIKE '%/media/%'"):
-            modified, moment = media.get("/media/" + str(path).split("/media/", 1)[-1]), parsed(stored)
+            modified, moment = media.get("/media/" + str(path).split("/media/", 1)[-1]), parse_utc(stored)
             if modified and moment:
                 yield is_summer(modified, zone), (moment - modified).total_seconds()
 
@@ -50,7 +43,7 @@ def correct_file_times(database):
         if not table_exists(database, table):
             continue
         for rowid, artifact, stored in database.execute(f"SELECT rowid, artifact, file_time_utc FROM {table} WHERE file_time_utc IS NOT NULL").fetchall():
-            moment = parsed(stored)
+            moment = parse_utc(stored)
             right = moment - timedelta(seconds=SHIFT_S) if moment else None
             if right is None or not is_summer(right, zone):
                 continue

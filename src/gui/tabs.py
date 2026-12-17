@@ -7,7 +7,7 @@ from enums import Reliability
 from geo import haversine_km
 from gui import analysis, records
 from gui.periods import in_period
-from gui.timeframe import Timeframe, phone_zone
+from gui.timeframe import phone_frame
 
 APP_NAMES = {"com.whatsapp": "WhatsApp", "com.samsung.android.messaging": "SMS", "com.android.providers.telephony": "SMS",
              "com.samsung.android.providers.contacts": "SMS"}
@@ -20,7 +20,7 @@ FILE_COLUMNS = ("path", "exported_path", "path_in_extraction")
 
 
 def local_times(db_path, rows, *columns):
-    frame = Timeframe(phone_zone(db_path))
+    frame = phone_frame(db_path)
     for row in rows:
         row["time"] = frame.text(row["time_utc"]) if row.get("time_utc") else None
         for column in columns:
@@ -89,19 +89,22 @@ def persons(db_path):
     return sorted(found, key=lambda person: (-len(person["sources"]), person["name"] or person["phone"] or person["handle"] or ""))
 
 
+def agent_detail(row, column):
+    return records.detail(row, column, ("agent_lokalizacje",))
+
+
 def locations(db_path):
     found = []
     for row in records.read(db_path, "miejsca", "COALESCE(wiarygodnosc, '') != 'szum dekodera'"):
         mention = row["metoda"] in ("agent", "agent (tekst)")
         category = None if mention else records.place_category(row)
-        agent = lambda column: records.detail(row, column, ("agent_lokalizacje",))
-        chosen = agent("category") or agent("reason")
+        chosen = agent_detail(row, "category") or agent_detail(row, "reason")
         if category == records.SUGGESTED and not chosen:
             continue
         kind = ("wzmianka w tekście" if row["metoda"] == "agent (tekst)" else "tabela aplikacji") if mention else KIND[category]
         found.append({"time_utc": row["time_utc"], "latitude": row["latitude"], "longitude": row["longitude"], "place": row["nazwa"], "address": row["adres"],
                       "reliability": row["wiarygodnosc"] if mention else RELIABILITY[category], "found_by": kind,
-                      "quote": agent("quote"), "reason": agent("reason"), "source": row["zrodlo"], "artifact": row["artifact"]})
+                      "quote": agent_detail(row, "quote"), "reason": agent_detail(row, "reason"), "source": row["zrodlo"], "artifact": row["artifact"]})
     found.sort(key=lambda row: (RELIABILITY_RANK.get(row["reliability"], 3), row["time_utc"] is None, row["time_utc"] or ""))
     return local_times(db_path, found)
 

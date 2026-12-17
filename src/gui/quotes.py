@@ -1,7 +1,7 @@
 import re
 
 from agent_fields import normalized
-from gui import analysis, people, records, talks, traces
+from gui import analysis, records, talks, traces
 
 IN_QUOTES = re.compile(r"[\"„”“»«]\s*([^\"„”“»«]{2,}?)\s*[\"„”“»«]|(?:^|\s)'([^']{2,})'")
 WROTE = re.compile(r"(?i)\b(?:kto|kiedy|komu|do kogo|gdzie)\b.*?\b(?:na|od|do)?(?:pisał\w*|pisal\w*|wysłał\w*|wyslal\w*|powiedział\w*|powiedzial\w*|użył\w*|uzyl\w*|pada|padł\w*|padl\w*)\b(?:\s+(?:wiadomość|wiadomosc|sms\w*|słow\w*|slow\w*|tekst|treść|tresc|to|coś takiego))*\s*[:,]?\s*(.+?)\s*\??$")
@@ -24,7 +24,7 @@ def matches(text, values):
 
 
 def unknown_numbers(entries, tools):
-    known = people.known_people(tools.phones, tools.owner_list())
+    known = tools.known_people()
     return list(dict.fromkeys(record["sender"][1] for record in entries if record["sender"][0] not in known and re.fullmatch(r"\d{9}", record["sender"][0])))
 
 
@@ -36,7 +36,7 @@ def answer(question, tools):
     others = [item for item in records.texts(tools.phones) if all(matches(text, (item["text"], item["translated_text"])) for text in texts)]
     traces_found = [(phone, row, line) for phone in tools.phones for domain, line in (("schowek", traces.clipboard_line), ("poczta", traces.mail_line))
                     for row in records.read(phone["db_path"], domain) if all(matches(text, (row["tresc"], row.get("temat"))) for text in texts)]
-    end = "\n\n" + talks.BY_CODE.format(zone=tools.timeframe.zone)
+    end = "\n\n" + talks.by_code(tools)
     label = ", ".join(f"„{text}”" for text in texts)
     if not messages and not others and not traces_found:
         return f"W żadnej wiadomości, nagraniu, schowku, poczcie ani odczytanym tekście z obrazu nie ma fragmentu {label}." + end if explicit else None

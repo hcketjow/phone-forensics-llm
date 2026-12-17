@@ -11,10 +11,11 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from config import BIELIK_MODEL, OLLAMA_NUM_GPU, OLLAMA_URL, PROJECT_DIR
+from config import BIELIK_MODEL, OLLAMA_NUM_GPU, OLLAMA_URL, PROJECT_DIR, project_path
 from gui import clusters, embeddings, jobs, owners, records, tabs, tools, topics
-from gui.store import case_store, now
+from gui.store import case_store
 from ollama_env import estimate_tokens, request_ctx
+from timeutil import now
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 CHAT_PROMPT = os.path.join(PROJECT_DIR, "prompts", "case_chat.md")
@@ -238,11 +239,6 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(409, str(error))
         self.send_json({"ok": True})
 
-    def phone_restart(self, query, phone_id):
-        phone_or_404(phone_id)
-        jobs.pipeline_queue.start(int(phone_id))
-        self.send_json(case_store.get_phone(int(phone_id)))
-
     def phone_log(self, query, phone_id):
         phone = phone_or_404(phone_id)
         text = ""
@@ -312,7 +308,7 @@ class Handler(BaseHTTPRequestHandler):
         listed = bool(path) and phone.get("db_path") and records.ready(phone["db_path"]) and tabs.listed_file(phone["db_path"], path)
         if not path or not (inside(path, roots) or listed):
             raise ApiError(403, "plik spoza danych tego telefonu")
-        self.send_file(path if os.path.isabs(path) else os.path.join(PROJECT_DIR, path))
+        self.send_file(project_path(path))
 
     def chat_get(self, query, case_id):
         case_or_404(case_id)
@@ -400,7 +396,6 @@ ROUTES = [
     (r"/api/uploads/([0-9a-f]{32})/finish", "POST", Handler.upload_finish),
     (rf"/api/phones/{ID_PATTERN}", "PATCH", Handler.phone_update),
     (rf"/api/phones/{ID_PATTERN}", "DELETE", Handler.phone_delete),
-    (rf"/api/phones/{ID_PATTERN}/restart", "POST", Handler.phone_restart),
     (rf"/api/phones/{ID_PATTERN}/log", "GET", Handler.phone_log),
     (rf"/api/phones/{ID_PATTERN}/overview", "GET", Handler.phone_overview),
     (rf"/api/phones/{ID_PATTERN}/conversations", "GET", Handler.phone_conversations),

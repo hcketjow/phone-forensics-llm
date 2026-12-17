@@ -1,5 +1,6 @@
 import re
 
+from contact_names import number_key
 from gui import analysis, clusters, owners, records
 
 ENDINGS = {"", "a", "e", "i", "y", "o", "u", "owi", "em", "iem", "ie", "ii", "ia", "ego", "emu", "im"}
@@ -55,7 +56,7 @@ def mentioned(question, phones, owner_list):
                 role = "do" if match.group(2) == "na" else "od" if match.group(2) == "z" else match.group(2) or (before[-1] if before else "")
                 found.append({"keys": set(facts["numbers"]) or {f"telefon:{facts['phone']}"}, "end": match.end(), "role": role, "start": match.start()})
     for match in re.finditer(r"\+?\d[\d \-]{7,}\d", question):
-        if key := analysis.number_key(match.group(0)):
+        if key := number_key(match.group(0)):
             before = analysis.strip_pl(question[:match.start()]).split()
             role = "do" if before and before[-1] == "numerowi" else before[-2] if len(before) > 1 and before[-1].startswith("numer") else before[-1] if before else ""
             found.append({"keys": {key}, "end": match.end(), "role": role, "start": match.start(), "label": match.group(0).strip()})

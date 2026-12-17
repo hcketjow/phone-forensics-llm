@@ -5,7 +5,7 @@ from datetime import date
 
 import requests
 
-from gui import analysis, clusters, facts, owners, periods, pictures, places, quotes, rag, records, spelling, talks, threats, traces
+from gui import analysis, clusters, facts, owners, people, periods, pictures, places, quotes, rag, records, spelling, talks, threats, traces
 from gui.timeframe import Timeframe, detect_hours, phone_zone
 from ollama_env import estimate_tokens, was_truncated
 
@@ -43,8 +43,20 @@ class CaseTools:
     def owner_name(self, phone_name):
         return self.owner_of(phone_name)["name"] or "właściciel telefonu"
 
+    def own_keys(self, phone_name):
+        return set(self.owner_of(phone_name)["numbers"])
+
     def codes_in(self, text):
         return owners.model_codes(text) & set().union(*(owners.model_codes(phone["name"]) for phone in self.phones))
+
+    def matches_codes(self, phone_name, codes):
+        return not codes or bool(codes & self.codes_in(phone_name))
+
+    def known_people(self):
+        return people.known_people(self.phones, self.owner_list())
+
+    def mentioned(self, question):
+        return people.mentioned(question, self.phones, self.owner_list())
 
 
 def case_header(case, tools):
@@ -52,7 +64,7 @@ def case_header(case, tools):
              f"Dane w telefonach obejmują okres {tools.first} – {tools.last} (czas telefonu: {tools.timeframe.zone}). Dzisiejsza data: {date.today().isoformat()}.",
              "Telefony w sprawie:"]
     for phone in tools.phones:
-        facts = next(entry for entry in tools.owner_list() if entry["phone"] == phone["name"])
+        facts = tools.owner_of(phone["name"])
         lines.append(f"- {phone['name']}: właściciel według danych: {owners.short(facts)}; {phone['relation_label']}" + (f"; notatka śledczego: {phone['note']}" if phone.get("note") else ""))
     return "\n".join(lines)
 
@@ -78,7 +90,7 @@ def answer(case, question, history, rules, endpoint, model, options, emit, perio
 
 
 def shown_images(case, text):
-    phones = [phone for phone in case["phones"] if phone.get("db_path") and os.path.exists(phone["db_path"]) and records.ready(phone["db_path"])]
+    phones = records.ready_phones(case["phones"])
     wanted = []
     for line in text.split("\n"):
         for name in IMAGE_NAME.findall(line):

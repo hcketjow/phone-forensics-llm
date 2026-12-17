@@ -2,9 +2,11 @@ import mmap
 import os
 import re
 import struct
-from datetime import datetime, timezone
+from datetime import datetime
 
 from PIL import Image
+
+from timeutil import TIME_FORMAT, format_utc
 
 TOKEN = re.compile(r"[A-Za-z0-9+/=_\-]{24,}")
 MAPS_CS_HEADER = 8
@@ -28,15 +30,15 @@ ISO6709 = re.compile(rb"\xa9xyz.{4}([+-]\d{1,2}(?:\.\d+)?)([+-]\d{1,3}(?:\.\d+)?
 VIDEO_GPS_MAX_BYTES = 512 * 1024 * 1024
 
 
-def to_utc(value):
+def epoch_to_utc(value):
     try:
         number = float(value)
     except (TypeError, ValueError):
         return None
     for lower_bound, upper_bound, seconds in ((1e16, 2e16, number / 1e6 - 11644473600), (1e15, 2e15, number / 1e6),
-                               (1e12, 2e12, number / 1e3), (1e9, 2e9, number)):
+                                              (1e12, 2e12, number / 1e3), (1e9, 2e9, number)):
         if lower_bound <= number < upper_bound:
-            return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            return format_utc(seconds)
     return None
 
 
@@ -136,7 +138,7 @@ def maps_cache_points(data):
             if point and len(corners) < 2:
                 strings = [value for _, kind, value, _ in fields if kind == "s"]
                 raw_time = next((value for level in [fields] + ancestors[::-1]
-                                 for _, kind, value, _ in level if kind == "v" and to_utc(value)), None)
+                                 for _, kind, value, _ in level if kind == "v" and epoch_to_utc(value)), None)
                 points.append((*point, place_text(strings), raw_time, offset))
             elif not point:
                 walk(child, ancestors + [fields])
@@ -294,7 +296,7 @@ def service_start_times(text):
         match = SERVICE_START.match(line.strip())
         if match:
             month, day, year, clock = match.groups()
-            out.append(datetime.strptime(f"{year}-{month}-{day} {clock}", "%Y-%m-%d %H:%M:%S"))
+            out.append(datetime.strptime(f"{year}-{month}-{day} {clock}", TIME_FORMAT))
     return out
 
 

@@ -6,26 +6,22 @@ import sqlite3
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
-import requests
-try:
-    import reverse_geocoder
-except ImportError:
-    reverse_geocoder = None
 
-from config import BIELIK_MODEL, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, OLLAMA_URL, OLLAMA_WORKERS, PROJECT_DIR
+import requests
+
 from agent_coverage import coverage, print_report
 from agent_domains import DOMAINS
+from agent_fields import (CLEANERS, COLUMN_MIN_VALID, COORDS, EMBEDDED_COORDS, clean_coordinates, clean_email, clean_label,
+                          clean_phone, clean_text, decoded, embedded_coordinates, fallback_time, meaningful, normalized)
 from agent_memory import AgentMemory
-from agent_fields import (CLEANERS, fallback_time, COLUMN_MIN_VALID, COORDS, EMBEDDED_COORDS, clean_coordinates, clean_email,
-                          clean_label, clean_phone, clean_text, decoded, embedded_coordinates, meaningful,
-                          normalized)
-from databases import FTS_SUFFIXES, find_database, table_columns, table_exists
-from enums import FoundBy, Reliability, Stage
+from config import BIELIK_MODEL, OLLAMA_NUM_CTX, OLLAMA_NUM_GPU, OLLAMA_URL, OLLAMA_WORKERS, PROJECT_DIR
 from content_profile import describe, forced_domains, profile_catalog
-from geo import device_zone, plausible_point
-from ollama_env import as_messages, estimate_tokens, request_ctx, was_truncated
-from timeutil import to_utc
+from databases import FTS_SUFFIXES, copied_records, find_database, table_columns, table_exists, table_source
+from enums import FoundBy, Reliability, Stage
+from geo import device_zone, locality_names, plausible_point
+from ollama_env import as_messages, estimate_tokens, gpu_option, request_ctx, split_batches, token_batches, was_truncated
+from text_keys import system_sender
+from timeutil import now, to_utc
 
 RULES_PATH = os.path.join(PROJECT_DIR, "prompts", "agent_rules.md")
 TRIAGE_BATCH = 10
@@ -85,10 +81,6 @@ def agent_names(text):
     return [name.strip() for name in text.split(",") if name.strip()]
 
 
-def table_source(db_file, original_table):
-    return f"{os.path.basename(db_file)} / {original_table}"
-
-
 def available_columns(table, records):
     if table["kind"].startswith("key-value"):
         return set(records[0][1])
@@ -100,25 +92,10 @@ def print_coverage(database_path):
     print_report(coverage(database_path))
 
 
-def locality_names(points):
-    if not points:
-        return []
-    if reverse_geocoder is None:
-        return None
-    return [", ".join(part for part in (place.get("name"), place.get("admin2"), place.get("cc")) if part)
-            for place in reverse_geocoder.search(points, mode=1)]
-
-
 def address_column(records, column):
     values = [str(record.get(column)) for _, record in records if meaningful(record.get(column))]
     real = sum(1 for value in values if "@" in value or len(re.sub(r"\D", "", value)) >= 7)
     return bool(values) and real / len(values) >= COLUMN_MIN_VALID
-
-
-def system_sender(sender):
-    if sender is None or not str(sender).strip():
-        return False
-    return len(re.sub(r"\D", "", str(sender).split("@")[0])) < 7
 
 
 class OllamaJSON:
@@ -147,8 +124,7 @@ class OllamaJSON:
                     "format": schema,
                     "stream": False,
                     "options": {"temperature": 0 if attempt == 1 else 0.3, "num_ctx": sent_ctx,
-                                "num_predict": MAX_ANSWER_TOKENS, "repeat_penalty": 1.15,
-                                **({"num_gpu": self.num_gpu} if self.num_gpu is not None else {})},
+                                "num_predict": MAX_ANSWER_TOKENS, "repeat_penalty": 1.15, **gpu_option(self.num_gpu)},
                 }, timeout=self.timeout)
                 if response.status_code == 500 and self.num_gpu is not None:
                     print(f"    Ollama nie załadowała modelu z num_gpu={self.num_gpu} – "
@@ -252,26 +228,6 @@ def value_grounded(value, quote):
         any(quote_word[:max(3, len(value_word) - 3)] == value_word[:max(3, len(value_word) - 3)] for quote_word in quote_words) for value_word in value_words)
 
 
-def load_records(database, copy_table, kind):
-    lower_bound, upper_bound = copy_table + ":", copy_table + ";"
-    if kind.startswith("key-value"):
-        merged = {}
-        for key, value in database.execute("SELECT key, value FROM settings WHERE artifact >= ? AND artifact < ?",
-                                           (lower_bound, upper_bound)):
-            if key is not None:
-                merged.setdefault(str(key), value)
-        return [(copy_table, merged)] if merged else []
-    records = []
-    for table in ("events", "app_data"):
-        for artifact, data in database.execute(
-                f"SELECT artifact, data FROM {table} WHERE artifact >= ? AND artifact < ?", (lower_bound, upper_bound)):
-            try:
-                records.append((artifact, json.loads(data)))
-            except (TypeError, ValueError):
-                continue
-    return records
-
-
 def render_value(value):
     if isinstance(value, dict) and "blob_bytes" in value:
         strings = [string[:40] for string in value.get("strings", [])[:2]]
@@ -291,10 +247,10 @@ def render_sample(keywords, records, key_value, priority_rows=()):
         keys = sorted(merged, key=lambda key: not any(keyword in key.lower() for keyword in keywords))
         return "\n".join(f"{key} = {render_value(merged[key])}" for key in keys[:KV_SAMPLE_KEYS])
 
-    def meaningful(record):
+    def keyword_score(record):
         return sum(1 for key, value in record.items() if any(keyword in key.lower() for keyword in keywords)
                    and value not in (None, "", 0, 0.0, "0") and not isinstance(value, dict))
-    best = sorted(range(len(records)), key=lambda index: -meaningful(records[index][1]))[:SAMPLE_RECORDS // 2 + 1]
+    best = sorted(range(len(records)), key=lambda index: -keyword_score(records[index][1]))[:SAMPLE_RECORDS // 2 + 1]
     hits = [index for index in priority_rows if index < len(records)][:SAMPLE_RECORDS // 2 + 1]
     step = max(1, len(records) // SAMPLE_RECORDS)
     chosen = list(dict.fromkeys(hits + best + list(range(0, len(records), step))))[:SAMPLE_RECORDS]
@@ -311,7 +267,8 @@ class DomainAgent:
         self.workers = workers
         self.system = f"{rules}\n\nTwoja dziedzina: szukasz {domain.goal}."
         self.seen = set()
-        self.run_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        self.run_at = now()
+        self.origins = None
 
     def prepare_tables(self, use_tables=True, use_texts=True):
         fields = ", ".join(f"{field.name} REAL" if field.kind in ("latitude", "longitude", "number", "duration") else field.name
@@ -335,7 +292,7 @@ class DomainAgent:
             self.database.execute(f"CREATE INDEX IF NOT EXISTS {table}_artifact ON {table} (artifact)")
 
     def table_origin(self, copied_table):
-        if not hasattr(self, "origins"):
+        if self.origins is None:
             self.origins = ({row[0]: (row[1], row[2]) for row in self.database.execute(
                 "SELECT copy_table, db_file, original_table FROM table_catalog")}
                 if table_exists(self.database, "table_catalog") else {})
@@ -682,24 +639,6 @@ class DomainAgent:
         return totals
 
 
-def split_batches(items, size_of, max_items, max_size):
-    batches, current, size = [], [], 0
-    for item in items:
-        item_size = size_of(item)
-        if current and (len(current) >= max_items or size + item_size > max_size):
-            batches.append(current)
-            current, size = [], 0
-        current.append(item)
-        size += item_size
-    if current:
-        batches.append(current)
-    return batches
-
-
-def token_batches(items, render, max_items, max_tokens):
-    return split_batches(items, lambda item: estimate_tokens(render(item)), max_items, max_tokens)
-
-
 def ensure_decisions_table(database):
     database.execute(f"CREATE TABLE IF NOT EXISTS agent_decisions ({DECISIONS_SCHEMA})")
 
@@ -783,7 +722,7 @@ def process_candidates(database, llm, rules, agents, candidates, max_tables=None
     plan, jobs, skipped = [], {}, 0
     for table in order:
         domains = wanted[table["copy_table"]]
-        records = load_records(database, table["copy_table"], table["kind"])
+        records = copied_records(database, table["copy_table"], table["kind"])
         if not records:
             for name in domains:
                 by_name[name].decide(Stage.TABLE, table["copy_table"], table["app"], "pusta",
@@ -845,7 +784,7 @@ def process_candidates(database, llm, rules, agents, candidates, max_tables=None
                     agent.decide(Stage.TABLE, table["copy_table"], table["app"], "błąd", str(answers))
                 print(f"  {position} {table['app'] or 'system'} / {table['original_table']}: BŁĄD {answers}")
                 continue
-            records = load_records(database, table["copy_table"], table["kind"])
+            records = copied_records(database, table["copy_table"], table["kind"])
             for agent in active:
                 agent.apply_answer(table, records, answers[agent.domain.name], wanted[table["copy_table"]][agent.domain.name],
                                    position)
@@ -1143,7 +1082,7 @@ def reapply_saved(database, agents):
             if table is None:
                 continue
             details = json.loads(details)
-            records = load_records(database, copied_table, table["kind"])
+            records = copied_records(database, copied_table, table["kind"])
             if not records:
                 continue
             source = table_source(table["db_file"], table["original_table"])

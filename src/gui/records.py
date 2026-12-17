@@ -3,6 +3,7 @@ import os
 from functools import lru_cache
 
 from contact_names import number_key
+from databases import table_exists
 from gui import analysis
 
 AGENT_ONLY_DOMAINS = ("wiadomosci", "polaczenia", "miejsca", "aktywnosc", "urzadzenie")
@@ -14,7 +15,7 @@ MEDIA_TABLES = ("image_analysis", "transcriptions", "photos", "voices", "media")
 
 def ready(db_path):
     with analysis.open_ro(db_path) as database:
-        return all(analysis.has_table(database, f"dane_{domain}") for domain in ("wiadomosci", "media", "miejsca", "konta"))
+        return all(table_exists(database, f"dane_{domain}") for domain in ("wiadomosci", "media", "miejsca", "konta"))
 
 
 def ready_phones(phones):
@@ -25,7 +26,7 @@ def read(db_path, domain, where="1", agent_only=None):
     agent_only = domain in AGENT_ONLY_DOMAINS if agent_only is None else agent_only
     limit = "" if agent_only else " AND metoda NOT IN ('agent', 'agent (tekst)')"
     with analysis.open_ro(db_path) as database:
-        if not analysis.has_table(database, f"dane_{domain}"):
+        if not table_exists(database, f"dane_{domain}"):
             return []
         return [dict(row) for row in database.execute(f"SELECT * FROM dane_{domain} WHERE duplikat_id IS NULL AND ({where}){limit} ORDER BY id")]
 

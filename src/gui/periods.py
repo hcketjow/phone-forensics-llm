@@ -1,6 +1,8 @@
 import re
 from datetime import date, timedelta
 
+from gui.analysis import strip_pl
+
 _FORMS = {
     1: "styczeń stycznia sty january jan", 2: "luty lutego lut february feb", 3: "marzec marca mar march",
     4: "kwiecień kwietnia kwi kwiet april apr", 5: "maj maja may", 6: "czerwiec czerwca cze czerw june jun",
@@ -16,7 +18,7 @@ RANGE_SEPARATOR = r"\s*(?:-|–|—|do)\s*"
 
 def month_number(word):
     word = word.casefold().rstrip(".")
-    return MONTHS.get(word) or MONTHS.get(word.translate(str.maketrans("ąćęłńóśźż", "acelnoszz")))
+    return MONTHS.get(word) or MONTHS.get(strip_pl(word))
 
 
 def safe_date(year, month, day):

@@ -2,7 +2,7 @@ import json
 import re
 
 from geo import haversine_km
-from gui import analysis, people, records
+from gui import analysis, records
 from gui.records import BUFFER, DEVICE, OWN_POSITION, ROUTE, SEARCHED, SUGGESTED, UNTIMED
 
 QUESTION = re.compile(r"gdzie (?:\w+ ){0,5}?(?:byl|przebyw|znajdow|spotkal)|\blokalizac\w*|\bpozycj[aeio]\w*|\bprzebywa\w*|czy (?:\w+ ){1,4}?byl[aoiy]?\w* (?:w|na|we|przy)\b"
@@ -20,7 +20,7 @@ def quote(row):
     return next((entry.get("quote") for entry in json.loads(row["szczegoly"] or "{}").get("agent_lokalizacje", ())), None)
 
 
-def load(tools, phone):
+def load(phone):
     rows = [{"time_utc": row["time_utc"], "latitude": row["latitude"], "longitude": row["longitude"], "place": row["nazwa"] if row["nazwa"] != row["miejscowosc"] else None, "locality": row["miejscowosc"],
              "source": row["zrodlo"], "reliability": row["wiarygodnosc"], "category": records.place_category(row)}
             for row in records.read(phone["db_path"], "miejsca", "latitude IS NOT NULL AND metoda NOT IN ('agent', 'agent (tekst)')")
@@ -77,9 +77,9 @@ def answer(question, tools):
     plain = analysis.strip_pl(question)
     if not QUESTION.search(plain):
         return None
-    codes, persons = tools.codes_in(question), people.mentioned(question, tools.phones, tools.owner_list())
-    owned = [phone for phone in tools.phones if any(person["keys"] & set(tools.owner_of(phone["name"])["numbers"]) for person in persons)]
-    outsiders = [person["name"] for person in persons if not any(person["keys"] & set(tools.owner_of(phone["name"])["numbers"]) for phone in tools.phones)]
+    codes, persons = tools.codes_in(question), tools.mentioned(question)
+    owned = [phone for phone in tools.phones if any(person["keys"] & tools.own_keys(phone["name"]) for person in persons)]
+    outsiders = [person["name"] for person in persons if not any(person["keys"] & tools.own_keys(phone["name"]) for phone in tools.phones)]
     if outsiders and not owned and not codes:
         return (f"Nie mam telefonu tej osoby ({', '.join(outsiders)}), więc jej położenia nie da się odczytać. "
                 "Znane są tylko pozycje telefonów w sprawie. O miejscach mówią najwyżej wiadomości – zapytaj np. „Co pisał(a) " + outsiders[0] + "?”.")
@@ -89,7 +89,7 @@ def answer(question, tools):
     parts, positions = [f"Miejsca telefonów{frame.describe()}."], {}
     head = len(parts)
     for phone in phones:
-        rows, mentions = load(tools, phone)
+        rows, mentions = load(phone)
         chosen = distinct([row for row in rows if (frame.contains(row["time_utc"]) if row["time_utc"] else not limited)])
         positions[phone["name"]] = [row for row in chosen if row["category"] in (DEVICE, BUFFER) and row["time_utc"]]
         parts.append(f"=== {phone['name']} – {tools.owner_name(phone['name'])}")

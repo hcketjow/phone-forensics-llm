@@ -1,6 +1,7 @@
 import re
 
-from gui import analysis, people, records, talks
+from contact_names import number_key
+from gui import analysis, records, talks
 
 CLIPBOARD = re.compile(r"\bschowk\w*|\bschowek|\bskopiowa\w*|\bkopiowa\w*")
 CHANGES = re.compile(r"\b(?:usun|skasowa|kasowa|edytowa|zedytowa|wycofa|poprawi)\w*.*\bwiadomosc|\bwiadomosc\w*.*\b(?:usun|skasowa|kasowa|edytowa|zedytowa|wycofa)|\bedycj\w*.*wiadomosc")
@@ -12,28 +13,24 @@ CLIPBOARD_NOTE = "Schowek dowodzi, że tekst był w telefonie skopiowany z podan
 CHANGES_NOTE = "Usunąć lub edytować wiadomość mógł jej autor; treści sprzed usunięcia lub edycji nie ma w danych."
 
 
-def moment(value, tools):
-    return tools.timeframe.text(value)
-
-
 def author(row, phone, tools):
     return tools.owner_name(phone["name"]) if row["kierunek"] == "sent" else row["nazwa_kontaktu"] or row["kontakt"] or "nieznany"
 
 
 def clipboard_line(row, phone, tools):
     body = analysis.clip(row["tresc"], 400) if row["tresc"] else f"[{row['rodzaj'] or 'bez tekstu'}]"
-    return f"{moment(row['time_utc'], tools)}: schowek telefonu {phone['name']} ({tools.owner_name(phone['name'])}), skopiowane z {row['pakiet'] or 'nieznanej aplikacji'}: „{body}”"
+    return f"{tools.timeframe.text(row['time_utc'])}: schowek telefonu {phone['name']} ({tools.owner_name(phone['name'])}), skopiowane z {row['pakiet'] or 'nieznanej aplikacji'}: „{body}”"
 
 
 def change_line(row, phone, tools):
     what = f", obecna treść: „{analysis.clip(row['tresc'], 300)}”" if row["tresc"] else ""
-    return (f"{moment(row['time_utc'], tools)[:16]}: {row['zdarzenie']} wiadomości WhatsApp, autor: {author(row, phone, tools)}, wiadomość z "
-            f"{moment(row['wyslano_utc'], tools)[:16]}{what}")
+    return (f"{tools.timeframe.text(row['time_utc'])[:16]}: {row['zdarzenie']} wiadomości WhatsApp, autor: {author(row, phone, tools)}, wiadomość z "
+            f"{tools.timeframe.text(row['wyslano_utc'])[:16]}{what}")
 
 
 def reaction_line(row, phone, tools):
     target = f"„{analysis.clip(row['tresc'], 200)}”" if row["tresc"] else "[załącznik]"
-    return f"{moment(row['time_utc'], tools)[:16]}: {author(row, phone, tools)} – reakcja {row['reakcja'] or 'cofnięta'} na wiadomość {target}"
+    return f"{tools.timeframe.text(row['time_utc'])[:16]}: {author(row, phone, tools)} – reakcja {row['reakcja'] or 'cofnięta'} na wiadomość {target}"
 
 
 def merged(entries):
@@ -45,7 +42,7 @@ def merged(entries):
 
 def mail_line(row, phone, tools, length=160):
     body = analysis.clip(re.sub(r"\[\d+\]", " ", row["tresc"] or ""), length)
-    return f"{moment(row['time_utc'], tools)}: Gmail, konto {row['konto']}, od {row['nadawca'] or 'nieznany'} do {row['odbiorca'] or 'nieznany'}, temat „{row['temat'] or 'brak'}”: {body}"
+    return f"{tools.timeframe.text(row['time_utc'])}: Gmail, konto {row['konto']}, od {row['nadawca'] or 'nieznany'} do {row['odbiorca'] or 'nieznany'}, temat „{row['temat'] or 'brak'}”: {body}"
 
 
 KINDS = {"schowek": ("Schowek", clipboard_line, CLIPBOARD_NOTE), "zmiany": ("Usunięte i edytowane wiadomości", change_line, CHANGES_NOTE),
@@ -62,26 +59,26 @@ def answer(question, tools):
     domains = chosen_domains(plain)
     if not domains:
         return None
-    codes, persons = tools.codes_in(question), people.mentioned(question, tools.phones, tools.owner_list())
+    codes, persons = tools.codes_in(question), tools.mentioned(question)
     parts = []
     for domain in domains:
         title, line, note = KINDS[domain]
         entries = []
         for phone in tools.phones:
-            owned = set(tools.owner_of(phone["name"])["numbers"])
-            if codes and not codes & tools.codes_in(phone["name"]):
+            owned = tools.own_keys(phone["name"])
+            if not tools.matches_codes(phone["name"], codes):
                 continue
             rows = [row for row in records.read(phone["db_path"], domain) if tools.timeframe.contains(row["time_utc"])]
             if persons and domain in ("schowek", "poczta") and not any(person["keys"] & owned for person in persons):
                 continue
             if persons and domain in ("zmiany", "reakcje"):
                 keys = set().union(*(person["keys"] for person in persons[:1]))
-                rows = [row for row in rows if (owned if row["kierunek"] == "sent" else {analysis.number_key(row["kontakt"])}) & keys]
+                rows = [row for row in rows if (owned if row["kierunek"] == "sent" else {number_key(row["kontakt"])}) & keys]
             entries += [(row["time_utc"], line(row, phone, tools), phone["name"]) for row in rows]
         lines = merged(entries) if domain in ("zmiany", "reakcje") else [text for _, text, _ in sorted(entries, key=lambda entry: entry[0] or "")]
         parts.append(f"{title}{tools.timeframe.describe()}: {len(lines)}\n" + "\n".join(f"- {text}" for text in lines[:MAX_LINES])
                      + (f"\nPokazano {MAX_LINES} z {len(lines)}." if len(lines) > MAX_LINES else "") + (f"\n{note}" if note else ""))
-    return "\n\n".join(parts) + "\n\n" + talks.BY_CODE.format(zone=tools.timeframe.zone)
+    return "\n\n".join(parts) + "\n\n" + talks.by_code(tools)
 
 
 def documents(tools):
